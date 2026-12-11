@@ -1,0 +1,64 @@
+package com.rushi.wrriter.data
+
+import android.net.Uri
+import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.Vault
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * In-memory stand-in for previews and tests. [SafVaultRepository] is what
+ * MainActivity actually uses; nothing outside a preview/test should depend on
+ * this directly, only on [VaultRepository].
+ */
+class FakeVaultRepository : VaultRepository {
+    private val vaults = MutableStateFlow(
+        listOf(Vault(id = "personal", name = "Personal", uri = "content://fake/personal"))
+    )
+
+    private val notes = MutableStateFlow(
+        listOf(
+            Note(id = "1", vaultId = "personal", title = "Welcome to Wrriter", preview = "This is a sample note.", updatedAt = Instant.now()),
+            Note(id = "2", vaultId = "personal", title = "Design tokens", preview = "Colors, type and spacing.", updatedAt = Instant.now()),
+        )
+    )
+
+    private val contents = mutableMapOf(
+        "1" to "This is a sample note until the real vault reader is wired up.",
+        "2" to "Colors, type and spacing are ported from the desktop app's tokens.css.",
+    )
+
+    override fun observeVaults(): StateFlow<List<Vault>> = vaults
+
+    override fun observeNotes(vaultId: String): Flow<List<Note>> = MutableStateFlow(
+        notes.value.filter { it.vaultId == vaultId }
+    )
+
+    override suspend fun getNote(noteId: String): Note? = notes.value.find { it.id == noteId }
+
+    override suspend fun readNoteContent(noteId: String): String? = contents[noteId]
+
+    override suspend fun saveNoteContent(noteId: String, content: String): Boolean {
+        if (!contents.containsKey(noteId)) return false
+        contents[noteId] = content
+        return true
+    }
+
+    override fun addVault(treeUri: Uri): Vault {
+        val vault = Vault(id = UUID.randomUUID().toString(), name = treeUri.lastPathSegment ?: "Vault", uri = treeUri.toString())
+        vaults.update { it + vault }
+        return vault
+    }
+
+    override suspend fun createNote(vaultId: String, title: String): Note {
+        val id = UUID.randomUUID().toString()
+        val note = Note(id = id, vaultId = vaultId, title = title, preview = "", updatedAt = Instant.now())
+        contents[id] = ""
+        notes.update { it + note }
+        return note
+    }
+}

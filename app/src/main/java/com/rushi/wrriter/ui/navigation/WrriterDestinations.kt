@@ -1,0 +1,36 @@
+package com.rushi.wrriter.ui.navigation
+
+import android.net.Uri
+
+/**
+ * The phone app's navigation shape: a single back-stack of full screens
+ * (Vaults -> Notes -> Editor), unlike the desktop's side-by-side panes.
+ * See the Android-vs-desktop layout notes for why.
+ */
+sealed interface WrriterDestination {
+    val route: String
+
+    data object VaultList : WrriterDestination {
+        override val route = "vaults"
+    }
+
+    data class NoteList(val vaultId: String) : WrriterDestination {
+        override val route = "vaults/$vaultId/notes"
+
+        companion object {
+            const val ROUTE_PATTERN = "vaults/{vaultId}/notes"
+            const val ARG_VAULT_ID = "vaultId"
+        }
+    }
+
+    data class Editor(val noteId: String) : WrriterDestination {
+        // noteId is a content:// URI (it has its own slashes and colons), so it must
+        // be percent-encoded to stay inside one {noteId} path segment.
+        override val route = "notes/${Uri.encode(noteId)}/edit"
+
+        companion object {
+            const val ROUTE_PATTERN = "notes/{noteId}/edit"
+            const val ARG_NOTE_ID = "noteId"
+        }
+    }
+}

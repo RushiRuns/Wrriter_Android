@@ -1,0 +1,198 @@
+package com.rushi.wrriter.ui.editor
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.rushi.wrriter.data.VaultRepository
+import com.rushi.wrriter.ui.theme.WrriterTheme
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+private const val AUTOSAVE_DEBOUNCE_MS = 600L
+
+/**
+ * Stand-in for the real editor: a plain text field, not a WYSIWYG one. TipTap
+ * has no Android port, so building an equivalent rich editor is its own later
+ * milestone; what matters now is that loading and saving go through the same
+ * byte-preserving path ([VaultRepository.readNoteContent] /
+ * [VaultRepository.saveNoteContent]) the real editor will use.
+ *
+ * Saves are debounced while typing (so every keystroke doesn't hit disk) and
+ * flushed immediately when the user goes back or the app is backgrounded, so
+ * neither drops the last few hundred milliseconds of typing.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorScreen(
+    noteId: String,
+    repository: VaultRepository,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var title by remember { mutableStateOf("") }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    var isLoaded by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var lastSaved by remember { mutableStateOf("") }
+    var saveFailed by remember { mutableStateOf(false) }
+    var askToLeave by remember { mutableStateOf(false) }
+    var isLeaving by remember { mutableStateOf(false) }
+    val saveMutex = remember { Mutex() }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(noteId) {
+        title = repository.getNote(noteId)?.title.orEmpty()
+        val content = repository.readNoteContent(noteId)
+        if (content == null) {
+            // isLoaded stays false, so nothing can be saved over the file.
+            loadFailed = true
+            return@LaunchedEffect
+        }
+        field = TextFieldValue(content)
+        lastSaved = content
+        isLoaded = true
+    }
+
+    // Returns false if there are changes that couldn't be written.
+    // NonCancellable: once a save is under way it has to finish, even if another
+    // keystroke restarts the debounce or the screen is torn down.
+    suspend fun saveIfChanged(): Boolean = withContext(NonCancellable) {
+        saveMutex.withLock {
+            val text = field.text
+            // A failed write can leave the file half-written, so after one, save
+            // again even if the text is back to what was last saved.
+            if (isLoaded && (saveFailed || text != lastSaved)) {
+                saveFailed = !repository.saveNoteContent(noteId, text)
+                if (!saveFailed) lastSaved = text
+            }
+            !saveFailed
+        }
+    }
+
+    LaunchedEffect(field.text, isLoaded) {
+        if (!isLoaded || (field.text == lastSaved && !saveFailed)) return@LaunchedEffect
+        delay(AUTOSAVE_DEBOUNCE_MS)
+        saveIfChanged()
+    }
+
+    fun saveNowAndLeave() {
+        if (isLeaving) return
+        isLeaving = true
+        scope.launch {
+            if (saveIfChanged()) {
+                onBack()
+            } else {
+                isLeaving = false
+                askToLeave = true
+            }
+        }
+    }
+
+    // The system back button and gesture take the same path as the top bar arrow.
+    BackHandler { saveNowAndLeave() }
+
+    // A backgrounded app can be killed before the debounce fires. UNDISPATCHED
+    // starts the save right away, in case the activity is destroyed next (as it
+    // is on rotation).
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { saveIfChanged() }
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { Text(title, style = WrriterTheme.textStyles.h2) },
+                navigationIcon = {
+                    IconButton(onClick = { saveNowAndLeave() }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        val contentModifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .padding(WrriterTheme.spacing.s4)
+        val textStyle = WrriterTheme.textStyles.read.copy(color = WrriterTheme.colors.tx)
+
+        // No text field until the note is in: anything typed before then would
+        // be thrown away by the load.
+        if (loadFailed) {
+            Text(
+                "Couldn't open this note. Go back and try again.",
+                style = textStyle,
+                modifier = contentModifier,
+            )
+        } else if (isLoaded) {
+            Column(contentModifier) {
+                if (saveFailed) {
+                    Text(
+                        "Couldn't save your changes.",
+                        style = textStyle.copy(color = WrriterTheme.colors.danger),
+                        modifier = Modifier.padding(bottom = WrriterTheme.spacing.s4),
+                    )
+                }
+                BasicTextField(
+                    value = field,
+                    onValueChange = { field = it },
+                    textStyle = textStyle,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+        }
+    }
+
+    if (askToLeave) {
+        AlertDialog(
+            onDismissRequest = { askToLeave = false },
+            title = { Text("Couldn't save your changes") },
+            text = { Text("If you leave now, they may be lost.") },
+            confirmButton = {
+                TextButton(onClick = { askToLeave = false }) { Text("Keep editing") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        askToLeave = false
+                        isLeaving = true
+                        onBack()
+                    },
+                ) { Text("Leave anyway") }
+            },
+        )
+    }
+}
