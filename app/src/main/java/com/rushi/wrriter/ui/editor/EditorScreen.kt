@@ -1,9 +1,14 @@
 package com.rushi.wrriter.ui.editor
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -20,11 +25,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -41,8 +49,9 @@ import kotlinx.coroutines.withContext
 private const val AUTOSAVE_DEBOUNCE_MS = 600L
 
 /**
- * Stand-in for the real editor: a plain text field, not a WYSIWYG one. TipTap
- * has no Android port, so building an equivalent rich editor is its own later
+ * Stand-in for the real editor: a plain text field with the Markdown styled in
+ * place ([MarkdownTransformation]), not a WYSIWYG one. TipTap has no Android
+ * port, so building an equivalent rich editor is its own later
  * milestone; what matters now is that loading and saving go through the same
  * byte-preserving path ([VaultRepository.readNoteContent] /
  * [VaultRepository.saveNoteContent]) the real editor will use.
@@ -51,7 +60,7 @@ private const val AUTOSAVE_DEBOUNCE_MS = 600L
  * flushed immediately when the user goes back or the app is backgrounded, so
  * neither drops the last few hundred milliseconds of typing.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditorScreen(
     noteId: String,
@@ -141,11 +150,18 @@ fun EditorScreen(
             )
         },
     ) { padding ->
+        // The app draws edge to edge, so it has to make room for the keyboard
+        // itself. Consuming the Scaffold's insets first stops the navigation
+        // bar's height being counted twice.
         val contentModifier = Modifier
             .fillMaxSize()
             .padding(padding)
+            .consumeWindowInsets(padding)
+            .imePadding()
             .padding(WrriterTheme.spacing.s4)
-        val textStyle = WrriterTheme.textStyles.read.copy(color = WrriterTheme.colors.tx)
+        val colors = WrriterTheme.colors
+        val textStyle = WrriterTheme.textStyles.read.copy(color = colors.tx)
+        val markdown = remember(colors) { MarkdownTransformation(colors) }
 
         // No text field until the note is in: anything typed before then would
         // be thrown away by the load.
@@ -164,13 +180,30 @@ fun EditorScreen(
                         modifier = Modifier.padding(bottom = WrriterTheme.spacing.s4),
                     )
                 }
+                // The text field doesn't scroll its parent to the cursor by
+                // itself, so do it when the cursor moves, the text changes or
+                // the keyboard changes how much room there is.
+                var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                var visibleHeight by remember { mutableIntStateOf(0) }
+                val cursor = remember { BringIntoViewRequester() }
+                LaunchedEffect(field.selection, textLayout, visibleHeight) {
+                    val layout = textLayout ?: return@LaunchedEffect
+                    // The layout can be a frame behind the text.
+                    val end = field.selection.end.coerceAtMost(layout.layoutInput.text.length)
+                    cursor.bringIntoView(layout.getCursorRect(end))
+                }
+
                 BasicTextField(
                     value = field,
                     onValueChange = { field = it },
                     textStyle = textStyle,
+                    visualTransformation = markdown,
+                    onTextLayout = { textLayout = it },
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                        .onSizeChanged { visibleHeight = it.height }
+                        .verticalScroll(rememberScrollState())
+                        .bringIntoViewRequester(cursor),
                 )
             }
         }
