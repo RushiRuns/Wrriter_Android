@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.rushi.wrriter.domain.Folder
+import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.Vault
 import com.rushi.wrriter.domain.markdown.DecodedText
@@ -26,7 +28,7 @@ import kotlinx.coroutines.withContext
  * Scanning a folder and opening a file are both blocking I/O, so every real
  * disk access here runs on Dispatchers.IO.
  *
- * Listing rebuilds a vault's note list from disk on every call instead of
+ * Listing rebuilds a folder's contents from disk on every call instead of
  * watching for changes; the SQLite search index (milestone 5) replaces this
  * with something that doesn't re-read every file's content just to show a
  * preview line.
@@ -43,8 +45,8 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     override fun observeVaults(): Flow<List<Vault>> = vaults
 
-    override fun observeNotes(vaultId: String): Flow<List<Note>> = flow {
-        emit(listNotes(vaultId))
+    override fun observeFolder(vaultId: String, folderId: String?): Flow<FolderContents> = flow {
+        emit(listFolder(vaultId, folderId))
     }.flowOn(Dispatchers.IO)
 
     override suspend fun getNote(noteId: String): Note? = withContext(Dispatchers.IO) {
@@ -90,11 +92,10 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         return vault
     }
 
-    override suspend fun createNote(vaultId: String, title: String): Note? = withContext(Dispatchers.IO) {
-        val vault = vaults.value.find { it.id == vaultId } ?: return@withContext null
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(vault.uri)) ?: return@withContext null
+    override suspend fun createNote(vaultId: String, folderId: String?, title: String): Note? = withContext(Dispatchers.IO) {
+        val folder = openFolder(vaultId, folderId) ?: return@withContext null
         val safeTitle = title.ifBlank { "Untitled" }
-        val file = root.createFile("text/markdown", "$safeTitle.md") ?: return@withContext null
+        val file = folder.createFile("text/markdown", "$safeTitle.md") ?: return@withContext null
         val initialContent = "# $safeTitle\n\n"
         context.contentResolver.openOutputStream(file.uri, "wt")?.use {
             it.write(initialContent.toByteArray(Charsets.UTF_8))
@@ -103,13 +104,29 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         toNote(file, vaultId, withPreview = false)
     }
 
-    private fun listNotes(vaultId: String): List<Note> {
-        val vault = vaults.value.find { it.id == vaultId } ?: return emptyList()
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(vault.uri)) ?: return emptyList()
-        return root.listFiles()
-            .filter { it.isFile && it.name?.endsWith(".md") == true }
-            .map { toNote(it, vaultId, withPreview = true) }
-            .sortedByDescending { it.updatedAt }
+    private fun openFolder(vaultId: String, folderId: String?): DocumentFile? {
+        val vault = vaults.value.find { it.id == vaultId } ?: return null
+        // A subfolder's id is a document URI inside the vault's tree, which
+        // fromTreeUri resolves to that folder rather than the top one.
+        return DocumentFile.fromTreeUri(context, Uri.parse(folderId ?: vault.uri))
+    }
+
+    private fun listFolder(vaultId: String, folderId: String?): FolderContents {
+        val folder = openFolder(vaultId, folderId)
+            ?: return FolderContents(name = "", folders = emptyList(), notes = emptyList())
+        val (directories, files) = folder.listFiles().partition { it.isDirectory }
+        return FolderContents(
+            name = folder.name.orEmpty(),
+            folders = directories
+                .map { Folder(id = it.uri.toString(), name = it.name.orEmpty()) }
+                // Dot folders (.obsidian, .trash, .git) hold app data, not notes.
+                .filterNot { it.name.startsWith(".") }
+                .sortedBy { it.name.lowercase() },
+            notes = files
+                .filter { it.isFile && it.name?.endsWith(".md") == true }
+                .map { toNote(it, vaultId, withPreview = true) }
+                .sortedByDescending { it.updatedAt },
+        )
     }
 
     private fun toNote(file: DocumentFile, vaultId: String, withPreview: Boolean): Note {

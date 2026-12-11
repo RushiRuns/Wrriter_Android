@@ -1,6 +1,7 @@
 package com.rushi.wrriter.data
 
 import android.net.Uri
+import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.Vault
 import kotlinx.coroutines.flow.Flow
@@ -12,7 +13,11 @@ import kotlinx.coroutines.flow.Flow
  */
 interface VaultRepository {
     fun observeVaults(): Flow<List<Vault>>
-    fun observeNotes(vaultId: String): Flow<List<Note>>
+
+    /** The subfolders and notes directly inside one folder. A null [folderId]
+     *  means the vault's top folder. */
+    fun observeFolder(vaultId: String, folderId: String? = null): Flow<FolderContents>
+
     suspend fun getNote(noteId: String): Note?
 
     /** The note's raw file text, decoded (BOM stripped, CRLF normalized to LF) for
@@ -30,5 +35,6 @@ interface VaultRepository {
      *  responsible for having already requested the picker; this just persists it. */
     fun addVault(treeUri: Uri): Vault
 
-    suspend fun createNote(vaultId: String, title: String = "Untitled"): Note?
+    /** Creates a note in [folderId], or in the vault's top folder if null. */
+    suspend fun createNote(vaultId: String, folderId: String? = null, title: String = "Untitled"): Note?
 }

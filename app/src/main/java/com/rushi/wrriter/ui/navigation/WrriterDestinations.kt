@@ -14,12 +14,16 @@ sealed interface WrriterDestination {
         override val route = "vaults"
     }
 
-    data class NoteList(val vaultId: String) : WrriterDestination {
-        override val route = "vaults/$vaultId/notes"
+    /** One folder of a vault; a null [folderId] is its top folder. */
+    data class NoteList(val vaultId: String, val folderId: String? = null) : WrriterDestination {
+        // folderId is a content:// URI, so it is encoded like noteId below.
+        override val route = "vaults/$vaultId/notes" +
+            folderId?.let { "?folderId=${Uri.encode(it)}" }.orEmpty()
 
         companion object {
-            const val ROUTE_PATTERN = "vaults/{vaultId}/notes"
+            const val ROUTE_PATTERN = "vaults/{vaultId}/notes?folderId={folderId}"
             const val ARG_VAULT_ID = "vaultId"
+            const val ARG_FOLDER_ID = "folderId"
         }
     }
 

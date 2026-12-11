@@ -2,9 +2,11 @@ package com.rushi.wrriter.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.rushi.wrriter.data.VaultRepository
 import com.rushi.wrriter.ui.editor.EditorScreen
 import com.rushi.wrriter.ui.notelist.NoteListScreen
@@ -25,14 +27,29 @@ fun WrriterNavHost(
             )
         }
 
-        composable(WrriterDestination.NoteList.ROUTE_PATTERN) { backStackEntry ->
+        composable(
+            route = WrriterDestination.NoteList.ROUTE_PATTERN,
+            arguments = listOf(
+                navArgument(WrriterDestination.NoteList.ARG_FOLDER_ID) {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) { backStackEntry ->
             val vaultId = backStackEntry.arguments
                 ?.getString(WrriterDestination.NoteList.ARG_VAULT_ID)
                 .orEmpty()
+            val folderId = backStackEntry.arguments
+                ?.getString(WrriterDestination.NoteList.ARG_FOLDER_ID)
 
             NoteListScreen(
                 vaultId = vaultId,
+                folderId = folderId,
                 repository = repository,
+                onOpenFolder = { folder ->
+                    navController.navigate(WrriterDestination.NoteList(vaultId, folder.id).route)
+                },
                 onOpenNote = { note ->
                     navController.navigate(WrriterDestination.Editor(note.id).route)
                 },

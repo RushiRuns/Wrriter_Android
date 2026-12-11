@@ -1,6 +1,7 @@
 package com.rushi.wrriter.data
 
 import android.net.Uri
+import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.Vault
 import java.time.Instant
@@ -34,8 +35,13 @@ class FakeVaultRepository : VaultRepository {
 
     override fun observeVaults(): StateFlow<List<Vault>> = vaults
 
-    override fun observeNotes(vaultId: String): Flow<List<Note>> = MutableStateFlow(
-        notes.value.filter { it.vaultId == vaultId }
+    // The fake has no subfolders: every note sits in the top folder.
+    override fun observeFolder(vaultId: String, folderId: String?): Flow<FolderContents> = MutableStateFlow(
+        FolderContents(
+            name = "Personal",
+            folders = emptyList(),
+            notes = notes.value.filter { it.vaultId == vaultId },
+        )
     )
 
     override suspend fun getNote(noteId: String): Note? = notes.value.find { it.id == noteId }
@@ -54,7 +60,7 @@ class FakeVaultRepository : VaultRepository {
         return vault
     }
 
-    override suspend fun createNote(vaultId: String, title: String): Note {
+    override suspend fun createNote(vaultId: String, folderId: String?, title: String): Note {
         val id = UUID.randomUUID().toString()
         val note = Note(id = id, vaultId = vaultId, title = title, preview = "", updatedAt = Instant.now())
         contents[id] = ""
