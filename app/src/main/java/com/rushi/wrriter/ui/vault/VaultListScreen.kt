@@ -55,6 +55,7 @@ fun VaultListScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = WrriterTheme.colors.list,
         topBar = { TopAppBar(title = { Text("Wrriter", style = WrriterTheme.textStyles.h2) }) },
     ) { padding ->
         LazyColumn(
@@ -80,6 +81,7 @@ private fun VaultRow(vault: Vault, onClick: () -> Unit) {
         ListItem(
             headlineContent = { Text(vault.name, style = WrriterTheme.textStyles.ui) },
             leadingContent = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = WrriterTheme.colors.vaultPersonal) },
+            colors = ListItemDefaults.colors(containerColor = WrriterTheme.colors.side),
         )
     }
 }
@@ -89,7 +91,7 @@ private fun AddVaultRow(onClick: () -> Unit) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = WrriterTheme.colors.ed),
+        colors = CardDefaults.cardColors(containerColor = WrriterTheme.colors.list),
         border = BorderStroke(1.5.dp, WrriterTheme.colors.divider),
     ) {
         ListItem(
@@ -99,7 +101,7 @@ private fun AddVaultRow(onClick: () -> Unit) {
                     Icon(Icons.Default.Add, contentDescription = null, tint = WrriterTheme.colors.tx2)
                 }
             },
-            colors = ListItemDefaults.colors(containerColor = WrriterTheme.colors.ed),
+            colors = ListItemDefaults.colors(containerColor = WrriterTheme.colors.list),
         )
     }
 }

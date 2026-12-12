@@ -103,6 +103,7 @@ fun NoteListScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = WrriterTheme.colors.list,
         topBar = {
             TopAppBar(
                 title = {

@@ -2,10 +2,12 @@ package com.rushi.wrriter.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.rushi.wrriter.R
 
 /**
  * The desktop app bundles Inter (@fontsource-variable/inter) for visual parity.
@@ -26,7 +28,13 @@ import androidx.compose.ui.unit.sp
  *           Font(R.font.inter_extrabold, FontWeight.ExtraBold),
  *       )
  */
-val WrriterFontFamily: FontFamily = FontFamily.Default
+val WrriterFontFamily: FontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+    Font(R.font.inter_extrabold, FontWeight.ExtraBold),
+)
 
 /** The 11/13/15/18/24/38 type scale from tokens.css, with its matching line heights,
  *  weights and letter-spacing. This covers app chrome (lists, bars, titles); the
@@ -86,6 +94,9 @@ fun wrriterTextStyles(fontFamily: FontFamily): WrriterTextStyles = WrriterTextSt
 /** Material3 Typography slots mapped onto the same scale, so stock components
  *  (TopAppBar title, ListItem text, …) use Inter and the right sizes automatically. */
 fun wrriterMaterialTypography(styles: WrriterTextStyles): Typography = Typography(
+    // Dialog titles use headlineSmall, menus and small headings titleSmall: unmapped slots would stay in Roboto.
+    headlineSmall = styles.h2,
+    titleSmall = styles.small.copy(fontWeight = FontWeight.SemiBold),
     titleLarge = styles.h2,
     titleMedium = styles.ui.copy(fontWeight = FontWeight.SemiBold),
     bodyLarge = styles.read,

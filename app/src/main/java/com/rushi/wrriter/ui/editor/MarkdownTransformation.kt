@@ -34,8 +34,8 @@ class MarkdownTransformation(private val colors: WrriterColors) : VisualTransfor
         MarkdownStyle.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
         MarkdownStyle.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
         MarkdownStyle.CODE -> SpanStyle(fontFamily = FontFamily.Monospace, background = colors.tile)
-        MarkdownStyle.LIST_MARKER -> SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)
-        MarkdownStyle.LINK -> SpanStyle(color = colors.accent, textDecoration = TextDecoration.Underline)
+        MarkdownStyle.LIST_MARKER -> SpanStyle(color = colors.tx3, fontWeight = FontWeight.Bold)
+        MarkdownStyle.LINK -> SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline)
         MarkdownStyle.SYNTAX -> SpanStyle(color = colors.tx3)
     }
 }

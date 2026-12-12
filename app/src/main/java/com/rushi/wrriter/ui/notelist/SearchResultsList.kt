@@ -129,7 +129,7 @@ private fun SearchRow(
 /** [text] with the search words in bold and the accent colour. */
 @Composable
 private fun highlighted(text: String, words: List<String>): AnnotatedString {
-    val style = SpanStyle(fontWeight = FontWeight.Bold, color = WrriterTheme.colors.accent)
+    val style = SpanStyle(fontWeight = FontWeight.Bold, background = WrriterTheme.colors.mark)
     return buildAnnotatedString {
         append(text)
         NoteSearch.ranges(text, words).forEach { addStyle(style, it.first, it.last + 1) }
