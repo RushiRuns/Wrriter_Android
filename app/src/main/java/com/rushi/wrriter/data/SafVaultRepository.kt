@@ -8,6 +8,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
@@ -325,25 +326,22 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }
 
     private fun toNote(file: DocumentFile, vaultId: String, withPreview: Boolean): Note {
-        val preview = if (withPreview) readPreview(file.uri) else ""
+        val title = file.name.orEmpty().removeSuffix(".md").ifBlank { "Untitled" }
+        val preview = if (withPreview) readPreview(file.uri, title) else ""
         return Note(
             id = file.uri.toString(),
             vaultId = vaultId,
-            title = file.name.orEmpty().removeSuffix(".md").ifBlank { "Untitled" },
+            title = title,
             preview = preview,
             updatedAt = Instant.ofEpochMilli(file.lastModified()),
         )
     }
 
-    private fun readPreview(uri: Uri): String {
+    private fun readPreview(uri: Uri, title: String): String {
         val bytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull() ?: return ""
-        val text = TextCodec.decode(bytes).content
-        return text.lineSequence()
-            .map { it.trim().trimStart('#').trim() }
-            .firstOrNull { it.isNotEmpty() }
-            .orEmpty()
+        return NoteListText.preview(TextCodec.decode(bytes).content, title)
     }
 
     private companion object {

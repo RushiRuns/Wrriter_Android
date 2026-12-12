@@ -2,8 +2,7 @@ package com.rushi.wrriter.ui.notelist
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,11 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -36,20 +31,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rushi.wrriter.R
 import com.rushi.wrriter.data.VaultRepository
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.ui.theme.WrriterTheme
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -115,6 +115,7 @@ fun NoteListScreen(
                             onValueChange = { query = it },
                             placeholder = { Text("Search notes") },
                             singleLine = true,
+                            textStyle = WrriterTheme.textStyles.read,
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = Color.Transparent,
                                 unfocusedContainerColor = Color.Transparent,
@@ -128,7 +129,7 @@ fun NoteListScreen(
                     } else {
                         Text(
                             if (folderId == null) "Notes" else contents?.name.orEmpty(),
-                            style = WrriterTheme.textStyles.h2,
+                            style = WrriterTheme.textStyles.ui.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -136,16 +137,16 @@ fun NoteListScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = { if (isSearching) closeSearch() else onBack() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(painterResource(R.drawable.ic_chevron_left), contentDescription = "Back")
                     }
                 },
                 actions = {
                     if (!isSearching) {
                         IconButton(onClick = { creatingFolder = true }) {
-                            Icon(painterResource(R.drawable.ic_folder), contentDescription = "New folder")
+                            Icon(painterResource(R.drawable.ic_folder_plus), contentDescription = "New folder")
                         }
                         IconButton(onClick = { isSearching = true }) {
-                            Icon(Icons.Default.Search, contentDescription = "Search")
+                            Icon(painterResource(R.drawable.ic_search), contentDescription = "Search")
                         }
                     } else if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }) {
@@ -161,7 +162,7 @@ fun NoteListScreen(
                     repository.createNote(vaultId, folderId)?.let(onOpenNote)
                 }
             }) {
-                Icon(Icons.Default.Add, contentDescription = "New note")
+                Icon(painterResource(R.drawable.ic_compose), contentDescription = "New note")
             }
         },
     ) { padding ->
@@ -178,28 +179,38 @@ fun NoteListScreen(
                     .padding(padding)
                     .consumeWindowInsets(padding)
                     .imePadding()
-                    .padding(WrriterTheme.spacing.s4),
+                    .padding(horizontal = WrriterTheme.spacing.s2),
             )
             return@Scaffold
         }
+        val folders = contents?.folders.orEmpty()
+        val notes = contents?.notes.orEmpty()
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(WrriterTheme.spacing.s4),
-            verticalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s2),
+                .padding(horizontal = WrriterTheme.spacing.s2),
+            verticalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s1),
+            // Room to scroll the last note out from under the new note button.
+            contentPadding = PaddingValues(bottom = 96.dp),
         ) {
-            items(contents?.folders.orEmpty(), key = { it.id }) { folder ->
-                FolderRow(folder = folder, onClick = { onOpenFolder(folder) })
+            if (folders.isNotEmpty()) {
+                item(key = "folders-label") { SectionLabel("Folders") }
+                items(folders, key = { it.id }) { folder ->
+                    FolderRow(name = folder.name, onClick = { onOpenFolder(folder) })
+                }
             }
-            items(contents?.notes.orEmpty(), key = { it.id }) { note ->
-                NoteRow(
-                    note = note,
-                    onClick = { onOpenNote(note) },
-                    onRename = { renaming = note },
-                    onMove = { moving = note },
-                    onDelete = { deleting = note },
-                )
+            if (notes.isNotEmpty()) {
+                item(key = "notes-label") { SectionLabel("Notes") }
+                items(notes, key = { it.id }) { note ->
+                    NoteRow(
+                        note = note,
+                        onClick = { onOpenNote(note) },
+                        onRename = { renaming = note },
+                        onMove = { moving = note },
+                        onDelete = { deleting = note },
+                    )
+                }
             }
         }
     }
@@ -243,35 +254,24 @@ fun NoteListScreen(
 private const val SEARCH_DELAY_MS = 300L
 
 @Composable
-private fun FolderRow(folder: Folder, onClick: () -> Unit) {
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.padding(WrriterTheme.spacing.s3),
-            horizontalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s3),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_folder),
-                contentDescription = "Folder",
-                tint = WrriterTheme.colors.vaultPersonal,
-            )
-            Text(folder.name, style = WrriterTheme.textStyles.ui, color = WrriterTheme.colors.tx)
-        }
-    }
-}
-
-@Composable
 private fun NoteRow(note: Note, onClick: () -> Unit, onRename: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
-    NoteCard(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) {
-        Column(modifier = Modifier.padding(WrriterTheme.spacing.s3)) {
-            Text(note.title, style = WrriterTheme.textStyles.ui, color = WrriterTheme.colors.tx)
-            Text(
-                note.preview,
-                style = WrriterTheme.textStyles.small,
-                color = WrriterTheme.colors.tx2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    val date = remember(note.updatedAt) { NoteListText.date(note.updatedAt, Instant.now(), ZoneId.systemDefault()) }
+    NoteRowContainer(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) { selected ->
+        val colors = WrriterTheme.colors
+        Text(
+            note.title,
+            style = WrriterTheme.textStyles.ui.copy(fontWeight = FontWeight.SemiBold),
+            color = if (selected) colors.onPick else colors.tx,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(date, style = WrriterTheme.textStyles.small, color = if (selected) colors.onPick2 else colors.tx3)
+        Text(
+            note.preview,
+            style = WrriterTheme.textStyles.small,
+            color = if (selected) colors.onPick2 else colors.tx2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

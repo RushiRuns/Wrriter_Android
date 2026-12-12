@@ -52,6 +52,8 @@ data class WrriterColors(
     val onPick2: Color,
     /** Search-match highlight behind text (desktop --mk1). */
     val mark: Color,
+    /** Folder icons (desktop --fold). */
+    val fold: Color,
 )
 
 val LightWrriterColors = WrriterColors(
@@ -92,6 +94,7 @@ val LightWrriterColors = WrriterColors(
     onPick = Color(0xFF1D1D1F),
     onPick2 = Color(0xC21D1D1F),
     mark = Color(0xFFFFEB99),
+    fold = Color(0xFFAD8500),
 )
 
 val DarkWrriterColors = WrriterColors(
@@ -132,6 +135,7 @@ val DarkWrriterColors = WrriterColors(
     onPick = Color(0xFFFFFFFF),
     onPick2 = Color(0xF2FFFFFF),
     mark = Color(0x52FFD646),
+    fold = Color(0xFFFFE27A),
 )
 
 /** Material3 slots mapped from the tokens above, so stock Material components (Scaffold, TopAppBar, …) pick up the Wrriter palette automatically. */

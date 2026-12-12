@@ -46,7 +46,7 @@ fun SearchResultsList(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s2),
+        verticalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s1),
     ) {
         items(results.hits, key = { it.note.id }) { hit ->
             SearchRow(
@@ -82,7 +82,7 @@ private fun Message(text: String, modifier: Modifier) {
         text,
         style = WrriterTheme.textStyles.ui,
         color = WrriterTheme.colors.tx2,
-        modifier = modifier.padding(WrriterTheme.spacing.s3),
+        modifier = modifier.padding(WrriterTheme.spacing.s4),
     )
 }
 
@@ -95,38 +95,37 @@ private fun SearchRow(
     onMove: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    NoteCard(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) {
-        Column(modifier = Modifier.padding(WrriterTheme.spacing.s3)) {
+    NoteRowContainer(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) { selected ->
+        val colors = WrriterTheme.colors
+        Text(
+            highlighted(hit.note.title, words),
+            style = WrriterTheme.textStyles.ui.copy(fontWeight = FontWeight.SemiBold),
+            color = if (selected) colors.onPick else colors.tx,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (hit.folderPath.isNotEmpty()) {
             Text(
-                highlighted(hit.note.title, words),
-                style = WrriterTheme.textStyles.ui,
-                color = WrriterTheme.colors.tx,
+                hit.folderPath,
+                style = WrriterTheme.textStyles.label,
+                color = if (selected) colors.onPick2 else colors.tx3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (hit.folderPath.isNotEmpty()) {
-                Text(
-                    hit.folderPath,
-                    style = WrriterTheme.textStyles.label,
-                    color = WrriterTheme.colors.tx3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (hit.snippet.isNotEmpty()) {
-                Text(
-                    highlighted(hit.snippet, words),
-                    style = WrriterTheme.textStyles.small,
-                    color = WrriterTheme.colors.tx2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        }
+        if (hit.snippet.isNotEmpty()) {
+            Text(
+                highlighted(hit.snippet, words),
+                style = WrriterTheme.textStyles.small,
+                color = if (selected) colors.onPick2 else colors.tx2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
-/** [text] with the search words in bold and the accent colour. */
+/** [text] with the search words in bold on a highlight. */
 @Composable
 private fun highlighted(text: String, words: List<String>): AnnotatedString {
     val style = SpanStyle(fontWeight = FontWeight.Bold, background = WrriterTheme.colors.mark)

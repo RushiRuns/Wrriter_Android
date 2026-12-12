@@ -1,22 +1,27 @@
 package com.rushi.wrriter.ui.notelist
 
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,13 +34,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import com.rushi.wrriter.R
 import com.rushi.wrriter.data.CreateFolderResult
 import com.rushi.wrriter.data.MoveResult
 import com.rushi.wrriter.data.RenameResult
@@ -47,34 +55,59 @@ import com.rushi.wrriter.domain.NoteNameCheck
 import com.rushi.wrriter.ui.theme.WrriterTheme
 import kotlinx.coroutines.launch
 
-/** A note's card in a list: tap opens it, long-press shows Rename and Delete. */
+/** A note's row in a list: tap opens it, long-press selects it and shows its menu.
+ *  [content] gets told whether the row is selected, to pick its text colours. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun NoteCard(
+fun NoteRowContainer(
     onClick: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.(selected: Boolean) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
-        Card(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(WrriterTheme.radii.small)
+                .background(if (menuOpen) WrriterTheme.colors.pick else Color.Transparent)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClickLabel = "Rename, move or delete",
                     onLongClick = { menuOpen = true },
-                ),
-            content = content,
-        )
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
-            DropdownMenuItem(text = { Text("Move") }, onClick = { menuOpen = false; onMove() })
-            DropdownMenuItem(text = { Text("Delete") }, onClick = { menuOpen = false; onDelete() })
+                )
+                .padding(horizontal = WrriterTheme.spacing.s4, vertical = WrriterTheme.spacing.s3),
+        ) {
+            content(menuOpen)
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            modifier = Modifier.width(224.dp),
+            shape = WrriterTheme.radii.large,
+            containerColor = WrriterTheme.colors.popover,
+            border = BorderStroke(1.dp, WrriterTheme.colors.line),
+        ) {
+            NoteMenuItem("Rename", R.drawable.ic_pencil, WrriterTheme.colors.tx) { menuOpen = false; onRename() }
+            NoteMenuItem("Move", R.drawable.ic_folder_move, WrriterTheme.colors.tx) { menuOpen = false; onMove() }
+            NoteMenuItem("Delete", R.drawable.ic_trash, WrriterTheme.colors.danger) { menuOpen = false; onDelete() }
         }
     }
+}
+
+@Composable
+private fun NoteMenuItem(label: String, @DrawableRes icon: Int, color: Color, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label, style = WrriterTheme.textStyles.ui) },
+        leadingIcon = { Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(20.dp)) },
+        colors = MenuDefaults.itemColors(textColor = color, leadingIconColor = color),
+        onClick = onClick,
+        modifier = Modifier
+            .padding(horizontal = WrriterTheme.spacing.s2)
+            .clip(WrriterTheme.radii.small),
+    )
 }
 
 /** Asks for a new name for [note] and renames it. Calls [onRenamed] once it has changed. */
@@ -218,17 +251,13 @@ fun MoveNoteDialog(
                 }
                 LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
                     items(folders, key = { it.id }) { folder ->
-                        Text(
-                            folder.name,
-                            style = WrriterTheme.textStyles.ui,
-                            color = WrriterTheme.colors.tx,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !isWorking) {
-                                    path = path + Place(folder.id, folder.name)
-                                    problem = null
-                                }
-                                .padding(vertical = WrriterTheme.spacing.s3),
+                        FolderRow(
+                            name = folder.name,
+                            enabled = !isWorking,
+                            onClick = {
+                                path = path + Place(folder.id, folder.name)
+                                problem = null
+                            },
                         )
                     }
                 }
