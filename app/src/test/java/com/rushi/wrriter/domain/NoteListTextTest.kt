@@ -36,8 +36,23 @@ class NoteListTextTest {
     }
 
     @Test
+    fun removesItalicAndLinkSigns() {
+        assertEquals("keep it honest, see docs", NoteListText.preview("keep it *honest*, see [docs](https://a.com)", "note 1"))
+    }
+
+    @Test
+    fun skipsTheFenceOfACodeBlock() {
+        assertEquals("val x = 1", NoteListText.preview("```kotlin\nval x = 1\n```", "note 1"))
+    }
+
+    @Test
     fun emptyWhenThereIsOnlyATitle() {
         assertEquals("", NoteListText.preview("# Untitled\n\n", "Untitled"))
+    }
+
+    @Test
+    fun writesTheEditorDateInFull() {
+        assertEquals("17 October 2026 at 08:12", NoteListText.editorDate(Instant.parse("2026-10-17T08:12:00Z"), ZoneOffset.UTC))
     }
 
     @Test

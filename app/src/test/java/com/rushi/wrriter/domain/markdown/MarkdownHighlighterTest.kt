@@ -19,7 +19,7 @@ class MarkdownHighlighterTest {
         assertEquals(listOf("## Two"), styled(text, MarkdownStyle.HEADING_2))
         assertEquals(listOf("### Three"), styled(text, MarkdownStyle.HEADING_3))
         assertEquals(listOf("#### Four"), styled(text, MarkdownStyle.HEADING_MINOR))
-        assertEquals(listOf("#", "##", "###", "####"), styled(text, MarkdownStyle.SYNTAX))
+        assertEquals(listOf("# ", "## ", "### ", "#### "), styled(text, MarkdownStyle.SYNTAX))
     }
 
     @Test
@@ -73,7 +73,7 @@ class MarkdownHighlighterTest {
     fun `nothing is formatted inside a code block`() {
         val text = "```\n# comment\n**x**\n```\n**bold**"
 
-        assertEquals(listOf("```", "# comment", "**x**", "```"), styled(text, MarkdownStyle.CODE))
+        assertEquals(listOf("```", "# comment", "**x**", "```"), styled(text, MarkdownStyle.CODE_BLOCK))
         assertEquals(emptyList<String>(), styled(text, MarkdownStyle.HEADING_1))
         assertEquals(listOf("**bold**"), styled(text, MarkdownStyle.BOLD))
     }
@@ -89,5 +89,38 @@ class MarkdownHighlighterTest {
     @Test
     fun `single brackets and empty links are not links`() {
         assertEquals(emptyList<String>(), styled("[not] a [[]] link", MarkdownStyle.LINK))
+    }
+
+    @Test
+    fun `the fences of a code block are syntax and name the language`() {
+        val text = "```kotlin\nval x = 1\n```"
+
+        assertEquals(listOf("```", "```"), styled(text, MarkdownStyle.SYNTAX))
+        assertEquals(listOf("kotlin"), styled(text, MarkdownStyle.CODE_LABEL))
+    }
+
+    @Test
+    fun `quotes are styled and their marker is syntax`() {
+        val text = "> said **so**"
+
+        assertEquals(listOf(text), styled(text, MarkdownStyle.QUOTE))
+        assertEquals(listOf("> ", "**", "**"), styled(text, MarkdownStyle.SYNTAX))
+    }
+
+    @Test
+    fun `a named note link shows only its words`() {
+        val text = "see [[Trip|the plan]]"
+
+        assertEquals(listOf("[[Trip|the plan]]"), styled(text, MarkdownStyle.LINK))
+        assertEquals(listOf("[[Trip|", "]]"), styled(text, MarkdownStyle.SYNTAX))
+    }
+
+    @Test
+    fun `web links show only their words`() {
+        val text = "[docs](https://a.com/x_y_z) and ![photo](p.png)"
+
+        assertEquals(listOf("docs"), styled(text, MarkdownStyle.WEB_LINK))
+        assertEquals(listOf("[", "](https://a.com/x_y_z)"), styled(text, MarkdownStyle.SYNTAX))
+        assertEquals(emptyList<String>(), styled(text, MarkdownStyle.ITALIC))
     }
 }

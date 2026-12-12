@@ -6,29 +6,27 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -36,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,25 +44,37 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.rushi.wrriter.R
 import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.VaultRepository
+import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteName
 import com.rushi.wrriter.domain.NoteNameCheck
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.WikiLinks
+import com.rushi.wrriter.domain.markdown.MarkdownHighlighter
 import com.rushi.wrriter.ui.theme.WrriterTheme
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -73,6 +84,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val AUTOSAVE_DEBOUNCE_MS = 600L
+
+/** From the start of the first selected line to the end of the last one. */
+private fun selectedLines(text: String, selection: TextRange): IntRange {
+    val start = text.lastIndexOf('\n', selection.min - 1) + 1
+    val end = text.indexOf('\n', selection.max).let { if (it < 0) text.length else it }
+    return start..end
+}
 
 /**
  * Stand-in for the real editor: a plain text field with the Markdown styled in
@@ -101,6 +119,7 @@ fun EditorScreen(
     modifier: Modifier = Modifier,
 ) {
     var title by remember { mutableStateOf("") }
+    var updatedAt by remember { mutableStateOf<Instant?>(null) }
     var field by remember { mutableStateOf(TextFieldValue("")) }
     var isLoaded by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -122,7 +141,9 @@ fun EditorScreen(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(noteId) {
-        title = repository.getNote(noteId)?.title.orEmpty()
+        val note = repository.getNote(noteId)
+        title = note?.title.orEmpty()
+        updatedAt = note?.updatedAt
         val content = repository.readNoteContent(noteId)
         if (content == null) {
             // isLoaded stays false, so nothing can be saved over the file.
@@ -145,7 +166,10 @@ fun EditorScreen(
             // Once the file is deleted a save must not bring it back.
             if (isLoaded && !isDeleted && (saveFailed || text != lastSaved)) {
                 saveFailed = !repository.saveNoteContent(noteId, text)
-                if (!saveFailed) lastSaved = text
+                if (!saveFailed) {
+                    lastSaved = text
+                    updatedAt = Instant.now()
+                }
             }
             !saveFailed
         }
@@ -264,11 +288,22 @@ fun EditorScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(title, style = WrriterTheme.textStyles.h2) },
+                // The note usually starts with its title, so only name it up
+                // here when it doesn't.
+                title = {
+                    if (isLoaded && !NoteListText.isTitleHeading(field.text.substringBefore('\n').trim(), title)) {
+                        Text(
+                            title,
+                            style = WrriterTheme.textStyles.ui.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = WrriterTheme.colors.ed),
                 navigationIcon = {
                     IconButton(onClick = { saveNowAndLeave() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(painterResource(R.drawable.ic_chevron_left), contentDescription = "Back")
                     }
                 },
                 actions = {
@@ -277,13 +312,13 @@ fun EditorScreen(
                             renameProblem = null
                             renameInput = TextFieldValue(title, selection = TextRange(0, title.length))
                         }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Rename")
+                            Icon(painterResource(R.drawable.ic_pencil), contentDescription = "Rename")
                         }
                         IconButton(onClick = {
                             deleteFailed = false
                             askToDelete = true
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                            Icon(painterResource(R.drawable.ic_trash), contentDescription = "Delete")
                         }
                     }
                 },
@@ -298,10 +333,14 @@ fun EditorScreen(
             .padding(padding)
             .consumeWindowInsets(padding)
             .imePadding()
-            .padding(WrriterTheme.spacing.s4)
+            .padding(horizontal = 20.dp, vertical = WrriterTheme.spacing.s2)
         val colors = WrriterTheme.colors
         val textStyle = WrriterTheme.textStyles.read.copy(color = colors.tx)
-        val markdown = remember(colors) { MarkdownTransformation(colors) }
+        var isFocused by remember { mutableStateOf(false) }
+        val spans = remember(field.text) { MarkdownHighlighter.highlight(field.text) }
+        // The lines being typed on, which keep their formatting characters.
+        val revealed = if (isFocused) selectedLines(field.text, field.selection) else null
+        val markdown = remember(colors, spans, revealed) { MarkdownTransformation(colors, spans, revealed) }
 
         // No text field until the note is in: anything typed before then would
         // be thrown away by the load.
@@ -333,19 +372,46 @@ fun EditorScreen(
                     cursor.bringIntoView(layout.getCursorRect(end))
                 }
 
-                BasicTextField(
-                    value = field,
-                    onValueChange = { field = it },
-                    textStyle = textStyle,
-                    visualTransformation = markdown,
-                    onTextLayout = { textLayout = it },
+                // Inside the note the desktop uses greys of the text colour, not the accent.
+                val selectionColors = TextSelectionColors(
+                    handleColor = colors.tx2,
+                    backgroundColor = colors.tx.copy(alpha = 0.16f),
+                )
+                val dateLine = updatedAt?.let { NoteListText.editorDate(it, ZoneId.systemDefault()) }.orEmpty()
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .onSizeChanged { visibleHeight = it.height }
-                        .verticalScroll(rememberScrollState())
-                        .bringIntoViewRequester(cursor),
-                )
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        dateLine,
+                        style = WrriterTheme.textStyles.small,
+                        color = colors.tx3,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = WrriterTheme.spacing.s4),
+                    )
+                    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                        BasicTextField(
+                            value = field,
+                            onValueChange = { field = it },
+                            textStyle = textStyle,
+                            cursorBrush = SolidColor(colors.tx),
+                            visualTransformation = markdown,
+                            onTextLayout = { textLayout = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                // Tapping the empty space under a short note still starts typing.
+                                .heightIn(min = with(LocalDensity.current) { visibleHeight.toDp() })
+                                .onFocusChanged { isFocused = it.isFocused }
+                                .bringIntoViewRequester(cursor)
+                                .drawBehind { textLayout?.let { drawMarkdownDecorations(it, spans, colors) } },
+                        )
+                    }
+                }
 
                 if (vaultId.isNotEmpty()) {
                     // Tapping a link only puts the cursor in it, so links can

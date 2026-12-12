@@ -2,6 +2,8 @@ package com.rushi.wrriter.domain.markdown
 
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.BOLD
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.CODE
+import com.rushi.wrriter.domain.markdown.MarkdownStyle.CODE_BLOCK
+import com.rushi.wrriter.domain.markdown.MarkdownStyle.CODE_LABEL
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_1
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_2
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_3
@@ -9,7 +11,9 @@ import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_MINOR
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.ITALIC
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.LINK
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.LIST_MARKER
+import com.rushi.wrriter.domain.markdown.MarkdownStyle.QUOTE
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.SYNTAX
+import com.rushi.wrriter.domain.markdown.MarkdownStyle.WEB_LINK
 
 enum class MarkdownStyle {
     HEADING_1,
@@ -24,7 +28,20 @@ enum class MarkdownStyle {
     /** A `[[link]]` to another note. */
     LINK,
 
-    /** The `#`, `*` and `_` characters that do the formatting. */
+    /** The words of a `[link](address)` to a web page. */
+    WEB_LINK,
+
+    /** A whole `>` line. */
+    QUOTE,
+
+    /** A whole line of a ``` block, including the ``` lines. */
+    CODE_BLOCK,
+
+    /** The language named after the ``` that opens a block. */
+    CODE_LABEL,
+
+    /** The characters that do the formatting, such as `#`, `**` and `[[`. The
+     *  editor hides them on every line but the one being typed on. */
     SYNTAX,
 }
 
@@ -35,8 +52,8 @@ data class MarkdownSpan(val start: Int, val end: Int, val style: MarkdownStyle)
  * Finds what to style in a note's Markdown. It only reports ranges and never
  * changes the text, so what is on screen is exactly what is in the file.
  *
- * Covers headings, bold, italic, code and list markers, one line at a time. It
- * is not a full Markdown parser.
+ * Covers headings, quotes, bold, italic, code, links and list markers, one line
+ * at a time. It is not a full Markdown parser.
  */
 object MarkdownHighlighter {
     private val fence = Regex("""^ {0,3}(```|~~~)""")
@@ -44,6 +61,8 @@ object MarkdownHighlighter {
     private val listMarker = Regex("""^\s*([-*+]|\d{1,9}[.)])(?=\s)""")
     private val inlineCode = Regex("""`[^`]+`""")
     private val wikiLink = Regex("""\[\[[^\[\]]+?]]""")
+    private val webLink = Regex("""(?<![!\\])\[([^\[\]]+)]\(([^()\s]+)\)""")
+    private val quoteMarker = Regex("""^ {0,3}>(?: ?>)* ?""")
 
     private data class Emphasis(val pattern: Regex, val delimiterLength: Int, val styles: List<MarkdownStyle>)
 
@@ -66,7 +85,15 @@ object MarkdownHighlighter {
             val fenceMark = fence.find(line)?.groupValues?.get(1)
             if (openFence != null || fenceMark != null) {
                 // Inside a ``` block everything is literal.
-                if (line.isNotEmpty()) spans += MarkdownSpan(lineStart, lineStart + line.length, CODE)
+                spans += MarkdownSpan(lineStart, lineStart + line.length, CODE_BLOCK)
+                // The ``` that opens or closes the block, and the language beside it.
+                if (fenceMark != null && (openFence == null || openFence == fenceMark)) {
+                    val mark = line.indexOf(fenceMark)
+                    spans += MarkdownSpan(lineStart + mark, lineStart + mark + fenceMark.length, SYNTAX)
+                    if (openFence == null && line.length > mark + fenceMark.length) {
+                        spans += MarkdownSpan(lineStart + mark + fenceMark.length, lineStart + line.length, CODE_LABEL)
+                    }
+                }
                 openFence = when (openFence) {
                     null -> fenceMark
                     fenceMark -> null
@@ -92,6 +119,12 @@ object MarkdownHighlighter {
             for (i in range) remaining.setCharAt(i, filler)
         }
 
+        quoteMarker.find(line)?.let { match ->
+            add(line.indices, QUOTE)
+            add(match.range, SYNTAX)
+            blank(match.range, ' ')
+        }
+
         heading.find(line)?.let { match ->
             val hashes = match.groups[1]!!.range
             val style = when (hashes.count()) {
@@ -101,7 +134,8 @@ object MarkdownHighlighter {
                 else -> HEADING_MINOR
             }
             add(line.indices, style)
-            add(hashes, SYNTAX)
+            // The space after the #s goes with them.
+            add(hashes.first..minOf(hashes.last + 1, line.lastIndex), SYNTAX)
         }
 
         listMarker.find(line)?.let { match ->
@@ -112,13 +146,32 @@ object MarkdownHighlighter {
 
         for (match in inlineCode.findAll(remaining.toString())) {
             add(match.range, CODE)
+            add(match.range.first..match.range.first, SYNTAX)
+            add(match.range.last..match.range.last, SYNTAX)
             blank(match.range)
         }
 
         // Links come before emphasis so a name like [[snake_case_name]] stays whole.
         for (match in wikiLink.findAll(remaining.toString())) {
             add(match.range, LINK)
+            // [[Note|words]] reads as "words", so the name and the bar are syntax too.
+            val bar = match.value.indexOf('|')
+            val opening = if (bar >= 0 && bar < match.value.length - 3) bar + 1 else 2
+            add(match.range.first until match.range.first + opening, SYNTAX)
+            add(match.range.last - 1..match.range.last, SYNTAX)
             blank(match.range)
+        }
+
+        for (match in webLink.findAll(remaining.toString())) {
+            val label = match.groups[1]!!.range
+            add(label, WEB_LINK)
+            val opening = match.range.first..match.range.first
+            val address = label.last + 1..match.range.last
+            add(opening, SYNTAX)
+            add(address, SYNTAX)
+            // Blanked so underscores in an address aren't read as italic.
+            blank(opening)
+            blank(address)
         }
 
         for ((pattern, delimiterLength, styles) in emphasis) {
