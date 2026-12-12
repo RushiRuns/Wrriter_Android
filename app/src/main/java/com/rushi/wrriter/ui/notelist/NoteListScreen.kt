@@ -42,7 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rushi.wrriter.R
 import com.rushi.wrriter.data.VaultRepository
-import com.rushi.wrriter.domain.Folder
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import com.rushi.wrriter.domain.FolderNode
+import com.rushi.wrriter.domain.FolderTree
+import com.rushi.wrriter.ui.sidebar.Sidebar
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
@@ -63,9 +68,12 @@ fun NoteListScreen(
     vaultId: String,
     folderId: String?,
     repository: VaultRepository,
-    onOpenFolder: (Folder) -> Unit,
+    /** The sidebar's open folders, kept above this screen so they stay open. */
+    expandedFolders: Set<String>,
+    onSetExpanded: (Set<String>) -> Unit,
+    onOpenFolder: (folderId: String?) -> Unit,
     onOpenNote: (Note) -> Unit,
-    onBack: () -> Unit,
+    onSwitchVault: (vaultId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Bumped after a rename or delete here, so the list and any search re-read the disk.
@@ -101,6 +109,51 @@ fun NoteListScreen(
     }
     BackHandler(enabled = isSearching) { closeSearch() }
 
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    var tree by remember(vaultId) { mutableStateOf<FolderNode?>(null) }
+    // Read again each time the sidebar opens, so its counts are current.
+    val isDrawerOpening = drawer.targetValue == DrawerValue.Open
+    LaunchedEffect(vaultId, reload, isDrawerOpening) {
+        tree = repository.folderTree(vaultId) ?: tree
+    }
+    // Makes sure the folder on screen can be seen in the sidebar.
+    LaunchedEffect(tree == null) {
+        val root = tree ?: return@LaunchedEffect
+        if (folderId != null) onSetExpanded(expandedFolders + FolderTree.parentsOf(root, folderId))
+    }
+    // After the search's handler, so an open sidebar closes first.
+    BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
+
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = !isSearching,
+        drawerContent = {
+            Sidebar(
+                vaultId = vaultId,
+                folderId = folderId,
+                tree = tree,
+                expanded = expandedFolders,
+                onToggle = { id ->
+                    onSetExpanded(if (id in expandedFolders) expandedFolders - id else expandedFolders + id)
+                },
+                repository = repository,
+                onOpenFolder = { id ->
+                    scope.launch {
+                        // Closed first, so it isn't still open on the way back.
+                        drawer.close()
+                        if (id != folderId) onOpenFolder(id)
+                    }
+                },
+                onNewFolder = { creatingFolder = true },
+                onSwitchVault = { id ->
+                    scope.launch {
+                        drawer.close()
+                        onSwitchVault(id)
+                    }
+                },
+            )
+        },
+    ) {
     Scaffold(
         modifier = modifier,
         containerColor = WrriterTheme.colors.list,
@@ -136,15 +189,18 @@ fun NoteListScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = { if (isSearching) closeSearch() else onBack() }) {
-                        Icon(painterResource(R.drawable.ic_chevron_left), contentDescription = "Back")
+                    if (isSearching) {
+                        IconButton(onClick = { closeSearch() }) {
+                            Icon(painterResource(R.drawable.ic_chevron_left), contentDescription = "Back")
+                        }
+                    } else {
+                        IconButton(onClick = { scope.launch { drawer.open() } }) {
+                            Icon(painterResource(R.drawable.ic_sidebar), contentDescription = "Folders and vaults")
+                        }
                     }
                 },
                 actions = {
                     if (!isSearching) {
-                        IconButton(onClick = { creatingFolder = true }) {
-                            Icon(painterResource(R.drawable.ic_folder_plus), contentDescription = "New folder")
-                        }
                         IconButton(onClick = { isSearching = true }) {
                             Icon(painterResource(R.drawable.ic_search), contentDescription = "Search")
                         }
@@ -183,8 +239,19 @@ fun NoteListScreen(
             )
             return@Scaffold
         }
-        val folders = contents?.folders.orEmpty()
         val notes = contents?.notes.orEmpty()
+        if (contents != null && notes.isEmpty()) {
+            Text(
+                if (contents?.folders.isNullOrEmpty()) {
+                    "No notes here yet."
+                } else {
+                    "No notes here. Its folders are in the sidebar."
+                },
+                style = WrriterTheme.textStyles.ui,
+                color = WrriterTheme.colors.tx2,
+                modifier = Modifier.padding(padding).padding(WrriterTheme.spacing.s5),
+            )
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -194,25 +261,17 @@ fun NoteListScreen(
             // Room to scroll the last note out from under the new note button.
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
-            if (folders.isNotEmpty()) {
-                item(key = "folders-label") { SectionLabel("Folders") }
-                items(folders, key = { it.id }) { folder ->
-                    FolderRow(name = folder.name, onClick = { onOpenFolder(folder) })
-                }
-            }
-            if (notes.isNotEmpty()) {
-                item(key = "notes-label") { SectionLabel("Notes") }
-                items(notes, key = { it.id }) { note ->
-                    NoteRow(
-                        note = note,
-                        onClick = { onOpenNote(note) },
-                        onRename = { renaming = note },
-                        onMove = { moving = note },
-                        onDelete = { deleting = note },
-                    )
-                }
+            items(notes, key = { it.id }) { note ->
+                NoteRow(
+                    note = note,
+                    onClick = { onOpenNote(note) },
+                    onRename = { renaming = note },
+                    onMove = { moving = note },
+                    onDelete = { deleting = note },
+                )
             }
         }
+    }
     }
 
     renaming?.let { note ->
@@ -237,7 +296,12 @@ fun NoteListScreen(
             vaultId = vaultId,
             parentFolderId = folderId,
             repository = repository,
-            onCreated = { creatingFolder = false; reload++ },
+            onCreated = {
+                creatingFolder = false
+                // Open the parent so the new folder can be seen.
+                if (folderId != null) onSetExpanded(expandedFolders + folderId)
+                reload++
+            },
             onDismiss = { creatingFolder = false },
         )
     }

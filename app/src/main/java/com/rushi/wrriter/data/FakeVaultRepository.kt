@@ -2,6 +2,7 @@ package com.rushi.wrriter.data
 
 import android.net.Uri
 import com.rushi.wrriter.domain.FolderContents
+import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteSearch
@@ -39,6 +40,13 @@ class FakeVaultRepository : VaultRepository {
     )
 
     override fun observeVaults(): StateFlow<List<Vault>> = vaults
+
+    override fun startVaultId(): String? = vaults.value.firstOrNull()?.id
+
+    override fun rememberVault(vaultId: String) = Unit
+
+    override suspend fun folderTree(vaultId: String): FolderNode =
+        FolderNode(id = null, name = "Personal", noteCount = notes.value.count { it.vaultId == vaultId }, children = emptyList())
 
     // The fake has no subfolders: every note sits in the top folder.
     override fun observeFolder(vaultId: String, folderId: String?): Flow<FolderContents> = MutableStateFlow(

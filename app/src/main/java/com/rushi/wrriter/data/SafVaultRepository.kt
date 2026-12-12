@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
+import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
@@ -52,6 +53,55 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     private val decodedCache = mutableMapOf<String, DecodedText>()
 
     override fun observeVaults(): Flow<List<Vault>> = vaults
+
+    override fun startVaultId(): String? {
+        val last = store.loadLastVaultId()
+        return (vaults.value.find { it.id == last } ?: vaults.value.firstOrNull())?.id
+    }
+
+    override fun rememberVault(vaultId: String) = store.saveLastVaultId(vaultId)
+
+    override suspend fun folderTree(vaultId: String): FolderNode? = withContext(Dispatchers.IO) {
+        val vault = vaults.value.find { it.id == vaultId } ?: return@withContext null
+        runCatching {
+            val tree = Uri.parse(vault.uri)
+            readFolder(tree, DocumentsContract.getTreeDocumentId(tree), id = null, name = vault.name)
+        }.getOrNull()
+    }
+
+    // One query per folder. Going through DocumentFile would ask again for
+    // every file's name and type, which is too slow for a whole vault.
+    private suspend fun readFolder(tree: Uri, documentId: String, id: String?, name: String): FolderNode {
+        currentCoroutineContext().ensureActive()
+        val folders = mutableListOf<Pair<String, String>>()
+        var notes = 0
+        context.contentResolver.query(
+            DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId),
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val childName = cursor.getString(1) ?: continue
+                if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (!childName.startsWith(".")) folders += cursor.getString(0) to childName
+                } else if (childName.endsWith(".md")) {
+                    notes++
+                }
+            }
+        }
+        val children = folders.sortedBy { it.second.lowercase() }.map { (childId, childName) ->
+            // The same id listFolder gives this folder.
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString()
+            readFolder(tree, childId, uri, childName)
+        }
+        return FolderNode(id = id, name = name, noteCount = notes, children = children)
+    }
 
     override fun observeFolder(vaultId: String, folderId: String?): Flow<FolderContents> = flow {
         emit(listFolder(vaultId, folderId))

@@ -3,6 +3,7 @@ package com.rushi.wrriter.data
 import android.net.Uri
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
+import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
@@ -16,6 +17,17 @@ import kotlinx.coroutines.flow.Flow
  */
 interface VaultRepository {
     fun observeVaults(): Flow<List<Vault>>
+
+    /** The vault to show when the app starts: the one used last, or null if
+     *  none has been added yet. */
+    fun startVaultId(): String?
+
+    /** Records [vaultId] as the one used last. */
+    fun rememberVault(vaultId: String)
+
+    /** Every folder in the vault with its note count, or null if the vault
+     *  can't be read. Skips dot folders. */
+    suspend fun folderTree(vaultId: String): FolderNode?
 
     /** The subfolders and notes directly inside one folder. A null [folderId]
      *  means the vault's top folder. */

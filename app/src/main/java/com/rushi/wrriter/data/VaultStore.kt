@@ -19,6 +19,12 @@ class VaultStore(context: Context) {
         }
     }
 
+    fun loadLastVaultId(): String? = prefs.getString(KEY_LAST_VAULT, null)
+
+    fun saveLastVaultId(id: String) {
+        prefs.edit().putString(KEY_LAST_VAULT, id).apply()
+    }
+
     fun saveVault(vault: Vault) {
         val ids = prefs.getStringSet(KEY_VAULT_IDS, emptySet()).orEmpty().toMutableSet()
         ids.add(vault.id)
@@ -35,5 +41,6 @@ class VaultStore(context: Context) {
     private companion object {
         const val PREFS_NAME = "wrriter_vaults"
         const val KEY_VAULT_IDS = "vault_ids"
+        const val KEY_LAST_VAULT = "last_vault"
     }
 }

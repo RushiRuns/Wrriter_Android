@@ -1,6 +1,12 @@
 package com.rushi.wrriter.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -17,14 +23,26 @@ fun WrriterNavHost(
     repository: VaultRepository,
     navController: NavHostController = rememberNavController(),
 ) {
+    // Which folders are open in the sidebar, kept while moving between screens.
+    var expandedFolders by rememberSaveable { mutableStateOf(emptyList<String>()) }
+
+    /** Shows [vaultId]'s notes with nothing behind them. */
+    fun openVault(vaultId: String) {
+        navController.navigate(WrriterDestination.NoteList(vaultId).route) {
+            popUpTo(navController.graph.id) { inclusive = true }
+        }
+    }
+
     NavHost(navController = navController, startDestination = WrriterDestination.VaultList.route) {
         composable(WrriterDestination.VaultList.route) {
-            VaultListScreen(
-                repository = repository,
-                onOpenVault = { vault ->
-                    navController.navigate(WrriterDestination.NoteList(vault.id).route)
-                },
-            )
+            // Like the desktop, start in the vault used last. The list of
+            // vaults only shows before the first one has been added.
+            val startVaultId = remember { repository.startVaultId() }
+            if (startVaultId != null) {
+                LaunchedEffect(Unit) { openVault(startVaultId) }
+            } else {
+                VaultListScreen(repository = repository, onOpenVault = { openVault(it.id) })
+            }
         }
 
         composable(
@@ -43,17 +61,23 @@ fun WrriterNavHost(
             val folderId = backStackEntry.arguments
                 ?.getString(WrriterDestination.NoteList.ARG_FOLDER_ID)
 
+            LaunchedEffect(vaultId) { repository.rememberVault(vaultId) }
+
             NoteListScreen(
                 vaultId = vaultId,
                 folderId = folderId,
                 repository = repository,
-                onOpenFolder = { folder ->
-                    navController.navigate(WrriterDestination.NoteList(vaultId, folder.id).route)
+                expandedFolders = expandedFolders.toSet(),
+                onSetExpanded = { expandedFolders = it.toList() },
+                onOpenFolder = { id ->
+                    // Back from a folder goes to the vault's notes, then leaves.
+                    openVault(vaultId)
+                    if (id != null) navController.navigate(WrriterDestination.NoteList(vaultId, id).route)
                 },
                 onOpenNote = { note ->
                     navController.navigate(WrriterDestination.Editor(note.id, vaultId).route)
                 },
-                onBack = { navController.popBackStack() },
+                onSwitchVault = { openVault(it) },
             )
         }
 
