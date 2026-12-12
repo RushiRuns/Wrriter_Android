@@ -31,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -82,8 +85,11 @@ fun NoteListScreen(
     var deleting by remember { mutableStateOf<Note?>(null) }
     var moving by remember { mutableStateOf<Note?>(null) }
     var creatingFolder by remember { mutableStateOf(false) }
+    // Only watched while the app is on screen, and read afresh when it returns.
     val contents by remember(vaultId, folderId, reload) { repository.observeFolder(vaultId, folderId) }
-        .collectAsState(initial = null)
+        .collectAsStateWithLifecycle(initialValue = null)
+    var resumes by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
     val scope = rememberCoroutineScope()
 
     // Search covers the whole vault, whichever folder this screen is showing.
@@ -113,7 +119,7 @@ fun NoteListScreen(
     var tree by remember(vaultId) { mutableStateOf<FolderNode?>(null) }
     // Read again each time the sidebar opens, so its counts are current.
     val isDrawerOpening = drawer.targetValue == DrawerValue.Open
-    LaunchedEffect(vaultId, reload, isDrawerOpening) {
+    LaunchedEffect(vaultId, reload, isDrawerOpening, resumes, contents) {
         tree = repository.folderTree(vaultId) ?: tree
     }
     // Makes sure the folder on screen can be seen in the sidebar.
@@ -242,7 +248,9 @@ fun NoteListScreen(
         val notes = contents?.notes.orEmpty()
         if (contents != null && notes.isEmpty()) {
             Text(
-                if (contents?.folders.isNullOrEmpty()) {
+                if (folderId != null && contents?.name.isNullOrEmpty()) {
+                    "This folder was moved or deleted outside Wrriter."
+                } else if (contents?.folders.isNullOrEmpty()) {
                     "No notes here yet."
                 } else {
                     "No notes here. Its folders are in the sidebar."

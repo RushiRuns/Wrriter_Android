@@ -2,6 +2,7 @@ package com.rushi.wrriter.data
 
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -24,12 +25,18 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -113,8 +120,56 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     override fun observeFolder(vaultId: String, folderId: String?): Flow<FolderContents> = flow {
         // Before anything is shown, so no note is listed cut short.
         fileLock.withLock { journal.all().forEach(::finishSave) }
-        emit(listFolder(vaultId, folderId))
+        emitAll(
+            changesIn(folderChildrenUri(vaultId, folderId)).transform {
+                emit(listFolder(vaultId, folderId))
+                // A sync can touch many files in a row; take them together.
+                delay(SETTLE_MS)
+            },
+        )
     }.flowOn(Dispatchers.IO)
+
+    override fun noteChanges(noteId: String): Flow<Unit> {
+        val uri = Uri.parse(noteId)
+        val folder = runCatching {
+            parentDocumentId(uri)?.let { DocumentsContract.buildChildDocumentsUriUsingTree(uri, it) }
+        }.getOrNull()
+        return changesIn(folder).transform {
+            emit(Unit)
+            delay(SETTLE_MS)
+        }.flowOn(Dispatchers.IO)
+    }
+
+    private fun folderChildrenUri(vaultId: String, folderId: String?): Uri? {
+        val vault = vaults.value.find { it.id == vaultId } ?: return null
+        return runCatching {
+            val uri = Uri.parse(folderId ?: vault.uri)
+            val documentId = if (folderId == null) {
+                DocumentsContract.getTreeDocumentId(uri)
+            } else {
+                DocumentsContract.getDocumentId(uri)
+            }
+            DocumentsContract.buildChildDocumentsUriUsingTree(uri, documentId)
+        }.getOrNull()
+    }
+
+    /** Emits at once, then whenever something directly inside the folder listed
+     *  by [childrenUri] is added, removed, renamed or written. */
+    private fun changesIn(childrenUri: Uri?): Flow<Unit> = callbackFlow {
+        // The storage provider only watches a folder while a query on it is open.
+        val cursor = childrenUri?.let { uri ->
+            runCatching {
+                context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+            }.getOrNull()
+        }
+        cursor?.registerContentObserver(object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) {
+                trySend(Unit)
+            }
+        })
+        trySend(Unit)
+        awaitClose { cursor?.close() }
+    }.conflate()
 
     override suspend fun getNote(noteId: String): Note? = withContext(Dispatchers.IO) {
         val file = DocumentFile.fromSingleUri(context, Uri.parse(noteId)) ?: return@withContext null
@@ -473,5 +528,6 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         val fileLock = Mutex()
 
         const val MAX_SEARCHED_FILE_BYTES = 5L * 1024 * 1024
+        const val SETTLE_MS = 500L
     }
 }

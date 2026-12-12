@@ -66,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.rushi.wrriter.R
 import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.SaveResult
@@ -214,8 +216,13 @@ fun EditorScreen(
         updatedAt = repository.getNote(noteId)?.updatedAt
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        scope.launch { reloadIfUnchanged() }
+    // While the note is on screen, and each time it comes back to it.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(noteId, isLoaded) {
+        if (!isLoaded) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repository.noteChanges(noteId).collect { reloadIfUnchanged() }
+        }
     }
 
     fun saveNowAndLeave() {

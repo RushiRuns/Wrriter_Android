@@ -29,11 +29,16 @@ interface VaultRepository {
      *  can't be read. Skips dot folders. */
     suspend fun folderTree(vaultId: String): FolderNode?
 
-    /** The subfolders and notes directly inside one folder. A null [folderId]
-     *  means the vault's top folder. */
+    /** The subfolders and notes directly inside one folder, given again whenever
+     *  they change while this is being collected. A null [folderId] means the
+     *  vault's top folder. */
     fun observeFolder(vaultId: String, folderId: String? = null): Flow<FolderContents>
 
     suspend fun getNote(noteId: String): Note?
+
+    /** Emits when collection starts, and again when something in the note's
+     *  folder changes, which may or may not be this note. */
+    fun noteChanges(noteId: String): Flow<Unit>
 
     /** The note's raw file text, decoded (BOM stripped, CRLF normalized to LF) for
      *  editing. [saveNoteContent] re-encodes with whatever shape this note's file

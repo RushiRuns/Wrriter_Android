@@ -15,6 +15,7 @@ import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 
 /**
@@ -58,6 +59,8 @@ class FakeVaultRepository : VaultRepository {
     )
 
     override suspend fun getNote(noteId: String): Note? = notes.value.find { it.id == noteId }
+
+    override fun noteChanges(noteId: String): Flow<Unit> = emptyFlow()
 
     override suspend fun readNoteContent(noteId: String): String? = contents[noteId]
 
