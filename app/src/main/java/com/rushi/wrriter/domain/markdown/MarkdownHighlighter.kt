@@ -28,7 +28,7 @@ enum class MarkdownStyle {
     /** A `[[link]]` to another note. */
     LINK,
 
-    /** The words of a `[link](address)` to a web page. */
+    /** A web address, or the words of a `[link](address)`. */
     WEB_LINK,
 
     /** A whole `>` line. */
@@ -45,8 +45,9 @@ enum class MarkdownStyle {
     SYNTAX,
 }
 
-/** [style] applies from [start] up to, but not including, [end]. */
-data class MarkdownSpan(val start: Int, val end: Int, val style: MarkdownStyle)
+/** [style] applies from [start] up to, but not including, [end]. A
+ *  [MarkdownStyle.WEB_LINK] also says which [url] it points at. */
+data class MarkdownSpan(val start: Int, val end: Int, val style: MarkdownStyle, val url: String? = null)
 
 /**
  * Finds what to style in a note's Markdown. It only reports ranges and never
@@ -61,7 +62,8 @@ object MarkdownHighlighter {
     private val listMarker = Regex("""^\s*([-*+]|\d{1,9}[.)])(?=\s)""")
     private val inlineCode = Regex("""`[^`]+`""")
     private val wikiLink = Regex("""\[\[[^\[\]]+?]]""")
-    private val webLink = Regex("""(?<![!\\])\[([^\[\]]+)]\(([^()\s]+)\)""")
+    // The address may hold brackets in pairs, as Wikipedia's do.
+    private val webLink = Regex("""(?<![!\\])\[([^\[\]]+)]\(((?:\((?:[^()\s]|\([^()\s]*\))*\)|[^()\s])+)\)""")
     private val quoteMarker = Regex("""^ {0,3}>(?: ?>)* ?""")
 
     private data class Emphasis(val pattern: Regex, val delimiterLength: Int, val styles: List<MarkdownStyle>)
@@ -108,8 +110,8 @@ object MarkdownHighlighter {
     }
 
     private fun highlightLine(line: String, offset: Int, spans: MutableList<MarkdownSpan>) {
-        fun add(range: IntRange, style: MarkdownStyle) {
-            spans += MarkdownSpan(offset + range.first, offset + range.last + 1, style)
+        fun add(range: IntRange, style: MarkdownStyle, url: String? = null) {
+            spans += MarkdownSpan(offset + range.first, offset + range.last + 1, style, url)
         }
 
         // Characters already dealt with are blanked in this copy, so a later
@@ -164,7 +166,7 @@ object MarkdownHighlighter {
 
         for (match in webLink.findAll(remaining.toString())) {
             val label = match.groups[1]!!.range
-            add(label, WEB_LINK)
+            add(label, WEB_LINK, match.groupValues[2])
             val opening = match.range.first..match.range.first
             val address = label.last + 1..match.range.last
             add(opening, SYNTAX)
@@ -172,6 +174,17 @@ object MarkdownHighlighter {
             // Blanked so underscores in an address aren't read as italic.
             blank(opening)
             blank(address)
+        }
+
+        for (range in Links.findBare(remaining)) {
+            add(range, WEB_LINK, line.substring(range))
+            // <address> reads as just the address.
+            if (line.getOrNull(range.first - 1) == '<' && line.getOrNull(range.last + 1) == '>') {
+                add(range.first - 1 until range.first, SYNTAX)
+                add(range.last + 1..range.last + 1, SYNTAX)
+            }
+            // Blanked so underscores in it aren't read as italic.
+            blank(range)
         }
 
         for ((pattern, delimiterLength, styles) in emphasis) {

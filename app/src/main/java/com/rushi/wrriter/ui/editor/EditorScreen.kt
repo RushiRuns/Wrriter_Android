@@ -1,5 +1,8 @@
 package com.rushi.wrriter.ui.editor
 
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.foundation.layout.Box
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -41,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,6 +59,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -69,6 +74,10 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.rushi.wrriter.R
+import com.rushi.wrriter.domain.markdown.Block
+import com.rushi.wrriter.domain.markdown.Blocks
+import com.rushi.wrriter.domain.markdown.ImageBlock
+import com.rushi.wrriter.domain.markdown.TableBlock
 import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.SaveResult
 import com.rushi.wrriter.data.VaultRepository
@@ -77,6 +86,8 @@ import com.rushi.wrriter.domain.NoteName
 import com.rushi.wrriter.domain.NoteNameCheck
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.WikiLinks
+import com.rushi.wrriter.domain.markdown.Links
+import com.rushi.wrriter.domain.markdown.MarkdownStyle
 import com.rushi.wrriter.domain.markdown.MarkdownHighlighter
 import com.rushi.wrriter.ui.theme.WrriterTheme
 import java.time.Instant
@@ -318,6 +329,19 @@ fun EditorScreen(
         }
     }
 
+    val uriHandler = LocalUriHandler.current
+
+    // A web address goes to the browser; a link to a .md file opens that note.
+    fun followAddress(address: String) {
+        val web = Links.webAddress(address)
+        if (web != null) {
+            runCatching { uriHandler.openUri(web) }
+                .onFailure { Toast.makeText(context, "No app can open this link.", Toast.LENGTH_SHORT).show() }
+        } else if (vaultId.isNotEmpty()) {
+            Links.noteTarget(address)?.let(::openLink)
+        }
+    }
+
     // The system back button and gesture take the same path as the top bar arrow.
     BackHandler { saveNowAndLeave() }
 
@@ -381,10 +405,37 @@ fun EditorScreen(
         val colors = WrriterTheme.colors
         val textStyle = WrriterTheme.textStyles.read.copy(color = colors.tx)
         var isFocused by remember { mutableStateOf(false) }
-        val spans = remember(field.text) { MarkdownHighlighter.highlight(field.text) }
+        val styles = remember(field.text) { MarkdownHighlighter.highlight(field.text) }
+        val found = remember(field.text) { Blocks.find(field.text) }
+        val codeBlocks = remember(field.text) { Blocks.code(field.text) }
         // The lines being typed on, which keep their formatting characters.
         val revealed = if (isFocused) selectedLines(field.text, field.selection) else null
-        val markdown = remember(colors, spans, revealed) { MarkdownTransformation(colors, spans, revealed) }
+        // A table shows as a table until the cursor goes into it.
+        val blocks = remember(found, revealed) {
+            found.filter { revealed == null || revealed.last < it.start || revealed.first > it.end }
+        }
+        val spans = remember(styles, blocks) { styles.outside(blocks) }
+        val shown = remember(spans, blocks) { shownText(spans, blocks) }
+        // How tall each block came out when drawn, by the text it was drawn from.
+        val blockHeights = remember { mutableStateMapOf<String, Int>() }
+        fun blockKey(block: Block) = field.text.substring(block.start, block.end)
+        val density = LocalDensity.current
+        // Pictures read so far, by the path the note gives.
+        val pictures = remember(noteId) { mutableStateMapOf<String, Picture>() }
+        val collapsed = blocks.map { block ->
+            val guess = with(density) {
+                when (block) {
+                    is TableBlock -> (44 * block.rows.size).dp.roundToPx()
+                    is ImageBlock -> 196.dp.roundToPx()
+                }
+            }
+            Collapsed(block, with(density) { (blockHeights[blockKey(block)] ?: guess).toSp() })
+        }
+        val markdown = remember(colors, spans, revealed, collapsed) {
+            MarkdownTransformation(colors, spans, revealed, collapsed)
+        }
+        val editorFocus = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
 
         // No text field until the note is in: anything typed before then would
         // be thrown away by the load.
@@ -420,7 +471,8 @@ fun EditorScreen(
                 LaunchedEffect(field.selection, textLayout, visibleHeight) {
                     val layout = textLayout ?: return@LaunchedEffect
                     // The layout can be a frame behind the text.
-                    val end = field.selection.end.coerceAtMost(layout.layoutInput.text.length)
+                    val end = shown.cursor(field.selection.end)
+                        .coerceAtMost(layout.layoutInput.text.length)
                     cursor.bringIntoView(layout.getCursorRect(end))
                 }
 
@@ -446,7 +498,12 @@ fun EditorScreen(
                             .fillMaxWidth()
                             .padding(bottom = WrriterTheme.spacing.s4),
                     )
+                    val globe = painterResource(R.drawable.ic_globe)
+                    val currentSpans by rememberUpdatedState(spans)
+                    val currentRevealed by rememberUpdatedState(revealed)
+                    val currentShown by rememberUpdatedState(shown)
                     CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                        Box {
                         BasicTextField(
                             value = field,
                             onValueChange = { field = it },
@@ -460,17 +517,64 @@ fun EditorScreen(
                                 .heightIn(min = with(LocalDensity.current) { visibleHeight.toDp() })
                                 .onFocusChanged { isFocused = it.isFocused }
                                 .bringIntoViewRequester(cursor)
-                                .drawBehind { textLayout?.let { drawMarkdownDecorations(it, spans, colors) } },
+                                .focusRequester(editorFocus)
+                                .drawBehind {
+                                    textLayout?.let { drawMarkdownDecorations(it, spans, colors, globe, shown) }
+                                }
+                                // A tap on a link follows it. On the line being
+                                // typed on it places the cursor instead.
+                                .openLinksOnTap(
+                                    linkAt = { position ->
+                                        textLayout?.let { layout ->
+                                            linkUnder(layout, currentSpans, currentShown, position)
+                                                ?.takeIf { currentRevealed?.contains(it.start) != true }
+                                                ?.url
+                                        }
+                                    },
+                                    open = ::followAddress,
+                                ),
                         )
+                        textLayout?.let { layout ->
+                            CopyButtons(layout, shown, codeBlocks)
+                            BlocksOverText(
+                                layout = layout,
+                                shown = shown,
+                                blocks = blocks,
+                                onHeight = { block, height -> blockHeights[blockKey(block)] = height },
+                            ) { block ->
+                                // Goes into the block's text, where it can be changed.
+                                val edit = { at: Int ->
+                                    field = field.copy(selection = TextRange(at.coerceIn(0, field.text.length)))
+                                    editorFocus.requestFocus()
+                                    keyboard?.show()
+                                    Unit
+                                }
+                                when (block) {
+                                    is TableBlock -> TableView(block, edit)
+                                    is ImageBlock -> ImageView(
+                                        image = block,
+                                        pictures = pictures,
+                                        read = { repository.readAttachment(noteId, it) },
+                                        onEdit = edit,
+                                    )
+                                }
+                            }
+                        }
+                        }
                     }
                 }
 
-                if (vaultId.isNotEmpty()) {
-                    // Tapping a link only puts the cursor in it, so links can
-                    // still be edited; the button opens the one the cursor is in.
-                    val linkAtCursor = remember(field.text, field.selection) {
-                        if (field.selection.collapsed) WikiLinks.linkAt(field.text, field.selection.start) else null
-                    }
+                // Tapping a [[link]] only puts the cursor in it, so links can
+                // still be edited; the button opens the one the cursor is in.
+                val linkAtCursor = remember(field.text, field.selection, vaultId) {
+                    if (vaultId.isEmpty() || !field.selection.collapsed) null
+                    else WikiLinks.linkAt(field.text, field.selection.start)
+                }
+                val webLinkAtCursor = if (!isFocused || !field.selection.collapsed) null else spans.firstOrNull {
+                    it.style == MarkdownStyle.WEB_LINK && field.selection.start in it.start..it.end &&
+                        it.url?.let(Links::webAddress) != null
+                }
+                if (vaultId.isNotEmpty() || webLinkAtCursor != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -488,10 +592,19 @@ fun EditorScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
+                        } else if (webLinkAtCursor != null) {
+                            TextButton(
+                                onClick = { followAddress(webLinkAtCursor.url.orEmpty()) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Open link", modifier = Modifier.fillMaxWidth())
+                            }
                         } else {
                             Spacer(Modifier.weight(1f))
                         }
-                        TextButton(onClick = { showLinkedFrom = true }) { Text("Linked from") }
+                        if (vaultId.isNotEmpty()) {
+                            TextButton(onClick = { showLinkedFrom = true }) { Text("Linked from") }
+                        }
                     }
                 }
             }

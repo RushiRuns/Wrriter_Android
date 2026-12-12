@@ -3,19 +3,34 @@ package com.rushi.wrriter.ui.editor
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import com.rushi.wrriter.domain.markdown.Links
 import com.rushi.wrriter.domain.markdown.MarkdownSpan
 import com.rushi.wrriter.domain.markdown.MarkdownStyle
+import com.rushi.wrriter.domain.markdown.ShownText
 import com.rushi.wrriter.ui.theme.WrriterColors
 
 /** The parts of the look that text styles can't do: the rule over a heading, the
- *  bar beside a quote, the boxes behind code and the shapes behind links. */
-fun DrawScope.drawMarkdownDecorations(layout: TextLayoutResult, spans: List<MarkdownSpan>, colors: WrriterColors) {
+ *  bar beside a quote, the boxes behind code, the shapes behind links and the
+ *  globe before a web address. */
+fun DrawScope.drawMarkdownDecorations(
+    layout: TextLayoutResult,
+    spans: List<MarkdownSpan>,
+    colors: WrriterColors,
+    globe: Painter,
+    shown: ShownText,
+) {
     val length = layout.layoutInput.text.length
     // The layout can be a frame behind the text, so anything past its end waits.
-    val usable = spans.filter { it.end <= length }
+    val usable = spans
+        .map { it.copy(start = shown.character(it.start), end = shown.cursor(it.end)) }
+        .filter { it.end <= length }
+    val hasIcon = { span: MarkdownSpan -> span.url != null && Links.webAddress(span.url) != null }
 
     fun top(span: MarkdownSpan) = layout.getLineTop(layout.getLineForOffset(span.start))
     fun bottom(span: MarkdownSpan) =
@@ -94,9 +109,10 @@ fun DrawScope.drawMarkdownDecorations(layout: TextLayoutResult, spans: List<Mark
                             )
                         } else {
                             drawRect(
-                                color = colors.tx3.copy(alpha = 0.55f),
+                                // Grey, as on the desktop, where the note keeps the accent out.
+                                color = colors.tx3,
                                 topLeft = Offset(left, middle + 8.dp.toPx()),
-                                size = Size(right - left, 3.dp.toPx()),
+                                size = Size(right - left, 4.dp.toPx()),
                             )
                         }
                     }
@@ -104,6 +120,13 @@ fun DrawScope.drawMarkdownDecorations(layout: TextLayoutResult, spans: List<Mark
                 }
             }
             else -> Unit
+        }
+        if (span.style == MarkdownStyle.WEB_LINK && hasIcon(span) && span.start > 0) {
+            val space = layout.getBoundingBox(span.start - 1)
+            val side = 16.dp.toPx()
+            translate(space.left, (space.top + space.bottom - side) / 2) {
+                with(globe) { draw(Size(side, side), colorFilter = ColorFilter.tint(colors.tx)) }
+            }
         }
     }
 }
