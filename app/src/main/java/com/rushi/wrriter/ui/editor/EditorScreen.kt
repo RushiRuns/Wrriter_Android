@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
+import android.widget.Toast
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +53,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextLayoutResult
@@ -65,6 +68,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.rushi.wrriter.R
 import com.rushi.wrriter.data.RenameResult
+import com.rushi.wrriter.data.SaveResult
 import com.rushi.wrriter.data.VaultRepository
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteName
@@ -137,8 +141,11 @@ fun EditorScreen(
     var missingLink by remember { mutableStateOf<String?>(null) }
     var showLinkedFrom by remember { mutableStateOf(false) }
     var linkedFrom by remember { mutableStateOf<List<SearchHit>?>(null) }
+    // The name of the copy made when the note turned out to have changed elsewhere.
+    var outsideCopy by rememberSaveable { mutableStateOf<String?>(null) }
     val saveMutex = remember { Mutex() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(noteId) {
         val note = repository.getNote(noteId)
@@ -165,11 +172,13 @@ fun EditorScreen(
             // again even if the text is back to what was last saved.
             // Once the file is deleted a save must not bring it back.
             if (isLoaded && !isDeleted && (saveFailed || text != lastSaved)) {
-                saveFailed = !repository.saveNoteContent(noteId, text)
+                val result = repository.saveNoteContent(noteId, text, replacing = lastSaved)
+                saveFailed = result == SaveResult.Failed
                 if (!saveFailed) {
                     lastSaved = text
                     updatedAt = Instant.now()
                 }
+                if (result is SaveResult.SavedKeepingCopy) outsideCopy = result.copyName
             }
             !saveFailed
         }
@@ -181,11 +190,39 @@ fun EditorScreen(
         saveIfChanged()
     }
 
+    // For saves made just before this screen goes away, where the notice on it
+    // would be missed.
+    suspend fun saveBeforeLeaving(): Boolean {
+        val copyBefore = outsideCopy
+        val saved = saveIfChanged()
+        val copy = outsideCopy
+        if (copy != null && copy != copyBefore) {
+            Toast.makeText(context, "Changed elsewhere. That version is saved as $copy.", Toast.LENGTH_LONG).show()
+        }
+        return saved
+    }
+
+    // With nothing unsaved, a change made elsewhere is simply shown.
+    suspend fun reloadIfUnchanged() = saveMutex.withLock {
+        if (!isLoaded || isDeleted || saveFailed || field.text != lastSaved) return@withLock
+        val onDisk = repository.readNoteContent(noteId) ?: return@withLock
+        // Checked again: something may have been typed while the file was read.
+        if (onDisk == lastSaved || field.text != lastSaved) return@withLock
+        val cursor = field.selection.start.coerceAtMost(onDisk.length)
+        field = TextFieldValue(onDisk, TextRange(cursor))
+        lastSaved = onDisk
+        updatedAt = repository.getNote(noteId)?.updatedAt
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch { reloadIfUnchanged() }
+    }
+
     fun saveNowAndLeave() {
         if (isLeaving) return
         isLeaving = true
         scope.launch {
-            if (saveIfChanged()) {
+            if (saveBeforeLeaving()) {
                 onBack()
             } else {
                 isLeaving = false
@@ -210,7 +247,7 @@ fun EditorScreen(
         if (isRenaming) return
         isRenaming = true
         scope.launch {
-            if (!saveIfChanged()) {
+            if (!saveBeforeLeaving()) {
                 renameProblem = "Couldn't save your changes first, so the name wasn't changed."
             } else {
                 when (val result = repository.renameNote(noteId, newTitle)) {
@@ -250,7 +287,7 @@ fun EditorScreen(
         if (isOpeningLink) return
         isOpeningLink = true
         scope.launch {
-            if (saveIfChanged()) onOpenNote(noteIdToOpen)
+            if (saveBeforeLeaving()) onOpenNote(noteIdToOpen)
             isOpeningLink = false
         }
     }
@@ -259,7 +296,7 @@ fun EditorScreen(
         if (isOpeningLink) return
         isOpeningLink = true
         scope.launch {
-            if (saveIfChanged()) {
+            if (saveBeforeLeaving()) {
                 val found = repository.findNoteByTitle(vaultId, target)
                 if (found != null) onOpenNote(found.id) else missingLink = target
             }
@@ -358,6 +395,14 @@ fun EditorScreen(
                         style = textStyle.copy(color = WrriterTheme.colors.danger),
                         modifier = Modifier.padding(bottom = WrriterTheme.spacing.s4),
                     )
+                }
+                outsideCopy?.let { copy ->
+                    Text(
+                        "This note was changed outside Wrriter. That version is saved as \u201c$copy\u201d.",
+                        style = WrriterTheme.textStyles.ui,
+                        color = WrriterTheme.colors.tx2,
+                    )
+                    TextButton(onClick = { outsideCopy = null }) { Text("OK") }
                 }
                 // The text field doesn't scroll its parent to the cursor by
                 // itself, so do it when the cursor moves, the text changes or

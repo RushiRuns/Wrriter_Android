@@ -42,9 +42,12 @@ interface VaultRepository {
 
     /** Writes [content] back, byte-preserving: the file's original line-ending
      *  style and BOM (captured by the last [readNoteContent] call for this note)
-     *  are restored, not just whatever happens to be convenient. Returns false if
-     *  the write failed. */
-    suspend fun saveNoteContent(noteId: String, content: String): Boolean
+     *  are restored, not just whatever happens to be convenient.
+     *
+     *  [replacing] is the text the caller believes the file holds. If the file
+     *  holds something else, another app or a sync tool changed it, and that
+     *  version is kept in a copy before [content] is written. */
+    suspend fun saveNoteContent(noteId: String, content: String, replacing: String): SaveResult
 
     /** Registers [treeUri] (from the SAF folder picker) as a vault. The caller is
      *  responsible for having already requested the picker; this just persists it. */
@@ -86,6 +89,16 @@ interface VaultRepository {
     /** Permanently deletes the note's file; there is no trash to restore it
      *  from. Returns false if it couldn't be deleted. */
     suspend fun deleteNote(noteId: String): Boolean
+}
+
+sealed interface SaveResult {
+    data object Saved : SaveResult
+
+    /** Saved, and what was in the file is now in the note called [copyName]. */
+    data class SavedKeepingCopy(val copyName: String) : SaveResult
+
+    /** Nothing that was in the file has been replaced without a copy of it. */
+    data object Failed : SaveResult
 }
 
 sealed interface RenameResult {

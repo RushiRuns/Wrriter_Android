@@ -11,6 +11,7 @@ import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
+import com.rushi.wrriter.domain.OutsideChange
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.WikiLinks
@@ -51,6 +52,10 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     // in by readNoteContent; a save with no prior read falls back to plain
     // LF/no-BOM, which is the common case for a note this app itself created.
     private val decodedCache = mutableMapOf<String, DecodedText>()
+
+    // What a failed save tried to write, so that what it left in the file isn't
+    // taken for a change made by someone else.
+    private val failedWrites = mutableMapOf<String, ByteArray>()
 
     override fun observeVaults(): Flow<List<Vault>> = vaults
 
@@ -115,28 +120,69 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     override suspend fun readNoteContent(noteId: String): String? = fileLock.withLock {
         withContext(Dispatchers.IO) {
-            val bytes = runCatching {
-                context.contentResolver.openInputStream(Uri.parse(noteId))?.use { it.readBytes() }
-            }.getOrNull() ?: return@withContext null
+            val bytes = readBytes(Uri.parse(noteId)) ?: return@withContext null
             val decoded = TextCodec.decode(bytes)
             decodedCache[noteId] = decoded
             decoded.content
         }
     }
 
-    override suspend fun saveNoteContent(noteId: String, content: String): Boolean = fileLock.withLock {
-        withContext(Dispatchers.IO) {
-            val shape = decodedCache[noteId] ?: DecodedText(content = content, hadBom = false, lineEnding = LineEnding.LF)
-            val bytes = TextCodec.encode(content, shape.hadBom, shape.lineEnding)
-            val wrote = runCatching {
-                // No stream means nothing was written, so that is a failure too.
-                checkNotNull(context.contentResolver.openOutputStream(Uri.parse(noteId), "wt"))
-                    .use { it.write(bytes) }
-            }.isSuccess
-            if (wrote) decodedCache[noteId] = shape.copy(content = content)
-            wrote
+    override suspend fun saveNoteContent(noteId: String, content: String, replacing: String): SaveResult =
+        fileLock.withLock {
+            withContext(Dispatchers.IO) {
+                val uri = Uri.parse(noteId)
+                val shape = decodedCache[noteId] ?: DecodedText(content = content, hadBom = false, lineEnding = LineEnding.LF)
+                val bytes = TextCodec.encode(content, shape.hadBom, shape.lineEnding)
+                // A file that can't be read can't be checked, so it isn't written over.
+                val onDisk = readBytes(uri) ?: return@withContext SaveResult.Failed
+                var copyName: String? = null
+                if (OutsideChange.wouldBeLost(onDisk, replacing, content, failedWrites[noteId])) {
+                    copyName = keepCopy(uri, onDisk) ?: return@withContext SaveResult.Failed
+                }
+                if (!writeBytes(uri, bytes)) {
+                    failedWrites[noteId] = bytes
+                    return@withContext SaveResult.Failed
+                }
+                failedWrites.remove(noteId)
+                decodedCache[noteId] = shape.copy(content = content)
+                if (copyName == null) SaveResult.Saved else SaveResult.SavedKeepingCopy(copyName)
+            }
         }
-    }
+
+    private fun readBytes(uri: Uri): ByteArray? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    }.getOrNull()
+
+    private fun writeBytes(uri: Uri, bytes: ByteArray): Boolean = runCatching {
+        // No stream means nothing was written, so that is a failure too.
+        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+    }.isSuccess
+
+    /** Puts [bytes] in a new file beside the note at [noteUri], never over one
+     *  that is there. Returns the new note's name, or null if it couldn't. */
+    private fun keepCopy(noteUri: Uri, bytes: ByteArray): String? = runCatching {
+        val parentId = parentDocumentId(noteUri) ?: return null
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(noteUri, parentId)
+        val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return null
+        val title = DocumentsContract.getDocumentId(noteUri).substringAfterLast('/').removeSuffix(".md")
+        val files = parent.listFiles().associateBy { it.name.orEmpty().lowercase() }
+        // The first name that is free, or that an earlier try already used to
+        // keep exactly this version.
+        val name = generateSequence(1) { it + 1 }
+            .map { OutsideChange.copyName(title, it) }
+            .first { name ->
+                val existing = files["$name.md".lowercase()]
+                existing == null || readBytes(existing.uri)?.contentEquals(bytes) == true
+            }
+        if ("$name.md".lowercase() !in files) {
+            val copy = parent.createFile("text/markdown", "$name.md") ?: return null
+            if (!writeBytes(copy.uri, bytes)) {
+                copy.delete()
+                return null
+            }
+        }
+        name
+    }.getOrNull()
 
     override fun addVault(treeUri: Uri): Vault {
         context.contentResolver.takePersistableUriPermission(

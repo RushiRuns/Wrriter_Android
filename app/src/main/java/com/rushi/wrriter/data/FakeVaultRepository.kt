@@ -61,10 +61,10 @@ class FakeVaultRepository : VaultRepository {
 
     override suspend fun readNoteContent(noteId: String): String? = contents[noteId]
 
-    override suspend fun saveNoteContent(noteId: String, content: String): Boolean {
-        if (!contents.containsKey(noteId)) return false
+    override suspend fun saveNoteContent(noteId: String, content: String, replacing: String): SaveResult {
+        if (!contents.containsKey(noteId)) return SaveResult.Failed
         contents[noteId] = content
-        return true
+        return SaveResult.Saved
     }
 
     override fun addVault(treeUri: Uri): Vault {
