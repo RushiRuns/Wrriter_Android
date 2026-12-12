@@ -1,8 +1,10 @@
 package com.rushi.wrriter.data
 
 import android.net.Uri
+import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.Vault
 import kotlinx.coroutines.flow.Flow
@@ -51,6 +53,24 @@ interface VaultRepository {
      *  for what counts as a match. */
     fun searchNotes(vaultId: String, query: String): Flow<SearchResults>
 
+    /** Moves the note's file into [targetFolderId] (null is the vault's top
+     *  folder) of the same vault. Like a rename, a moved file can get a new id,
+     *  so callers must switch to the id in [MoveResult.Moved]. */
+    suspend fun moveNote(vaultId: String, noteId: String, targetFolderId: String?): MoveResult
+
+    /** Creates a folder called [name] inside [parentFolderId] (null is the
+     *  vault's top folder). [name] should already have passed
+     *  [com.rushi.wrriter.domain.NoteName.checkFolder]. */
+    suspend fun createFolder(vaultId: String, parentFolderId: String?, name: String): CreateFolderResult
+
+    /** The note called [title] (ignoring case) anywhere in the vault, or null.
+     *  The one nearest the top folder wins if there are several. */
+    suspend fun findNoteByTitle(vaultId: String, title: String): Note?
+
+    /** Notes in the vault with a `[[link]]` to a note called [title], not
+     *  counting that note itself. At most [com.rushi.wrriter.domain.NoteSearch.MAX_RESULTS]. */
+    suspend fun findLinksTo(vaultId: String, title: String): List<SearchHit>
+
     /** Permanently deletes the note's file; there is no trash to restore it
      *  from. Returns false if it couldn't be deleted. */
     suspend fun deleteNote(noteId: String): Boolean
@@ -64,4 +84,23 @@ sealed interface RenameResult {
     data object NameTaken : RenameResult
 
     data object Failed : RenameResult
+}
+
+sealed interface MoveResult {
+    /** [note] is the moved note; its id may differ from the old one. */
+    data class Moved(val note: Note) : MoveResult
+
+    /** A note with the same name is already in that folder. */
+    data object NameTaken : MoveResult
+
+    data object Failed : MoveResult
+}
+
+sealed interface CreateFolderResult {
+    data class Created(val folder: Folder) : CreateFolderResult
+
+    /** Something in that folder already has that name. */
+    data object NameTaken : CreateFolderResult
+
+    data object Failed : CreateFolderResult
 }

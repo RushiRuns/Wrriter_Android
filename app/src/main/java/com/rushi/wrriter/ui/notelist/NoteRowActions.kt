@@ -3,7 +3,13 @@ package com.rushi.wrriter.ui.notelist
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -16,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,8 +35,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import com.rushi.wrriter.data.CreateFolderResult
+import com.rushi.wrriter.data.MoveResult
 import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.VaultRepository
+import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteName
 import com.rushi.wrriter.domain.NoteNameCheck
@@ -42,6 +53,7 @@ import kotlinx.coroutines.launch
 fun NoteCard(
     onClick: () -> Unit,
     onRename: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -52,13 +64,14 @@ fun NoteCard(
                 .fillMaxWidth()
                 .combinedClickable(
                     onClick = onClick,
-                    onLongClickLabel = "Rename or delete",
+                    onLongClickLabel = "Rename, move or delete",
                     onLongClick = { menuOpen = true },
                 ),
             content = content,
         )
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
+            DropdownMenuItem(text = { Text("Move") }, onClick = { menuOpen = false; onMove() })
             DropdownMenuItem(text = { Text("Delete") }, onClick = { menuOpen = false; onDelete() })
         }
     }
@@ -158,6 +171,145 @@ fun DeleteNoteDialog(
                 },
             ) { Text("Delete") }
         },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !isWorking) { Text("Cancel") } },
+    )
+}
+
+private data class Place(val id: String?, val name: String)
+
+/** Lets you walk through the vault's folders and move [note] into one. Calls
+ *  [onMoved] once the file is in its new folder. */
+@Composable
+fun MoveNoteDialog(
+    note: Note,
+    vaultId: String,
+    repository: VaultRepository,
+    onMoved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var path by remember { mutableStateOf(listOf(Place(null, "Top folder"))) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var isWorking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val here = path.last()
+    val contents by remember(here.id) { repository.observeFolder(vaultId, here.id) }.collectAsState(initial = null)
+
+    AlertDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        title = { Text("Move \"${note.title}\"") },
+        text = {
+            Column {
+                Text(
+                    path.joinToString(" / ") { it.name },
+                    style = WrriterTheme.textStyles.label,
+                    color = WrriterTheme.colors.tx2,
+                )
+                if (path.size > 1) {
+                    TextButton(onClick = { path = path.dropLast(1); problem = null }) { Text("Up one folder") }
+                }
+                val folders = contents?.folders.orEmpty()
+                if (contents != null && folders.isEmpty()) {
+                    Text(
+                        "No folders in here.",
+                        style = WrriterTheme.textStyles.small,
+                        color = WrriterTheme.colors.tx3,
+                        modifier = Modifier.padding(vertical = WrriterTheme.spacing.s2),
+                    )
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                    items(folders, key = { it.id }) { folder ->
+                        Text(
+                            folder.name,
+                            style = WrriterTheme.textStyles.ui,
+                            color = WrriterTheme.colors.tx,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isWorking) {
+                                    path = path + Place(folder.id, folder.name)
+                                    problem = null
+                                }
+                                .padding(vertical = WrriterTheme.spacing.s3),
+                        )
+                    }
+                }
+                problem?.let {
+                    Text(it, style = WrriterTheme.textStyles.small, color = WrriterTheme.colors.danger)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isWorking,
+                onClick = {
+                    isWorking = true
+                    scope.launch {
+                        when (repository.moveNote(vaultId, note.id, here.id)) {
+                            is MoveResult.Moved -> onMoved()
+                            MoveResult.NameTaken -> problem = "A note with that name is already in this folder."
+                            MoveResult.Failed -> problem = "Couldn't move this note."
+                        }
+                        isWorking = false
+                    }
+                },
+            ) { Text("Move here") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !isWorking) { Text("Cancel") } },
+    )
+}
+
+/** Asks for a name and creates a folder inside [parentFolderId]. */
+@Composable
+fun NewFolderDialog(
+    vaultId: String,
+    parentFolderId: String?,
+    repository: VaultRepository,
+    onCreated: (Folder) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf(TextFieldValue("")) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var isWorking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    fun create() {
+        val check = NoteName.checkFolder(input.text)
+        if (check is NoteNameCheck.Problem) {
+            problem = check.message
+            return
+        }
+        if (isWorking) return
+        isWorking = true
+        scope.launch {
+            when (val result = repository.createFolder(vaultId, parentFolderId, (check as NoteNameCheck.Ok).title)) {
+                is CreateFolderResult.Created -> onCreated(result.folder)
+                CreateFolderResult.NameTaken -> problem = "Something with that name already exists here."
+                CreateFolderResult.Failed -> problem = "Couldn't create this folder."
+            }
+            isWorking = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        title = { Text("New folder") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = {
+                    input = it
+                    problem = null
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { create() }),
+                isError = problem != null,
+                supportingText = problem?.let { message -> { Text(message) } },
+                modifier = Modifier.focusRequester(focus),
+            )
+        },
+        confirmButton = { TextButton(onClick = ::create, enabled = !isWorking) { Text("Create") } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !isWorking) { Text("Cancel") } },
     )
 }

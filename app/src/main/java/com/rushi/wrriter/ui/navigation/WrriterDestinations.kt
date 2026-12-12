@@ -27,14 +27,16 @@ sealed interface WrriterDestination {
         }
     }
 
-    data class Editor(val noteId: String) : WrriterDestination {
+    /** [vaultId] is the vault the note is in, which links between notes need. */
+    data class Editor(val noteId: String, val vaultId: String = "") : WrriterDestination {
         // noteId is a content:// URI (it has its own slashes and colons), so it must
         // be percent-encoded to stay inside one {noteId} path segment.
-        override val route = "notes/${Uri.encode(noteId)}/edit"
+        override val route = "notes/${Uri.encode(noteId)}/edit?vaultId=${Uri.encode(vaultId)}"
 
         companion object {
-            const val ROUTE_PATTERN = "notes/{noteId}/edit"
+            const val ROUTE_PATTERN = "notes/{noteId}/edit?vaultId={vaultId}"
             const val ARG_NOTE_ID = "noteId"
+            const val ARG_VAULT_ID = "vaultId"
         }
     }
 }

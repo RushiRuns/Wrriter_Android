@@ -28,6 +28,7 @@ fun SearchResultsList(
     results: SearchResults?,
     onOpenNote: (Note) -> Unit,
     onRenameNote: (Note) -> Unit,
+    onMoveNote: (Note) -> Unit,
     onDeleteNote: (Note) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -53,6 +54,7 @@ fun SearchResultsList(
                 words = words,
                 onClick = { onOpenNote(hit.note) },
                 onRename = { onRenameNote(hit.note) },
+                onMove = { onMoveNote(hit.note) },
                 onDelete = { onDeleteNote(hit.note) },
             )
         }
@@ -90,9 +92,10 @@ private fun SearchRow(
     words: List<String>,
     onClick: () -> Unit,
     onRename: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    NoteCard(onClick = onClick, onRename = onRename, onDelete = onDelete) {
+    NoteCard(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) {
         Column(modifier = Modifier.padding(WrriterTheme.spacing.s3)) {
             Text(
                 highlighted(hit.note.title, words),

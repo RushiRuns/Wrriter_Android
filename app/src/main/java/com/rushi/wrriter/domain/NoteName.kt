@@ -17,8 +17,13 @@ object NoteName {
     private const val MAX_LENGTH = 120
     private val forbidden = setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|')
 
-    fun check(input: String): NoteNameCheck {
-        val title = input.trim().removeSuffix(".md").removeSuffix(".MD").trim()
+    fun check(input: String): NoteNameCheck =
+        checkName(input.trim().removeSuffix(".md").removeSuffix(".MD").trim())
+
+    /** The same rules, for a folder name, which keeps a trailing ".md". */
+    fun checkFolder(input: String): NoteNameCheck = checkName(input.trim())
+
+    private fun checkName(title: String): NoteNameCheck {
         return when {
             title.isEmpty() -> NoteNameCheck.Problem("Type a name.")
             title.any { it in forbidden || it.isISOControl() } ->

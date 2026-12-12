@@ -51,26 +51,41 @@ fun WrriterNavHost(
                     navController.navigate(WrriterDestination.NoteList(vaultId, folder.id).route)
                 },
                 onOpenNote = { note ->
-                    navController.navigate(WrriterDestination.Editor(note.id).route)
+                    navController.navigate(WrriterDestination.Editor(note.id, vaultId).route)
                 },
                 onBack = { navController.popBackStack() },
             )
         }
 
-        composable(WrriterDestination.Editor.ROUTE_PATTERN) { backStackEntry ->
+        composable(
+            route = WrriterDestination.Editor.ROUTE_PATTERN,
+            arguments = listOf(
+                navArgument(WrriterDestination.Editor.ARG_VAULT_ID) {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
+            ),
+        ) { backStackEntry ->
             val noteId = backStackEntry.arguments
                 ?.getString(WrriterDestination.Editor.ARG_NOTE_ID)
+                .orEmpty()
+            val vaultId = backStackEntry.arguments
+                ?.getString(WrriterDestination.Editor.ARG_VAULT_ID)
                 .orEmpty()
 
             EditorScreen(
                 noteId = noteId,
+                vaultId = vaultId,
                 repository = repository,
                 onBack = { navController.popBackStack() },
+                onOpenNote = { id ->
+                    navController.navigate(WrriterDestination.Editor(id, vaultId).route)
+                },
                 onRenamed = { newNoteId ->
                     // The renamed file has a new id, so replace this screen with
                     // one for it; rotating or restoring would otherwise reopen
                     // the old, now missing, file.
-                    navController.navigate(WrriterDestination.Editor(newNoteId).route) {
+                    navController.navigate(WrriterDestination.Editor(newNoteId, vaultId).route) {
                         popUpTo(WrriterDestination.Editor.ROUTE_PATTERN) { inclusive = true }
                     }
                 },

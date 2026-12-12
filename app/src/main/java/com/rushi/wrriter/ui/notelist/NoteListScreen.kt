@@ -72,6 +72,8 @@ fun NoteListScreen(
     var reload by remember { mutableIntStateOf(0) }
     var renaming by remember { mutableStateOf<Note?>(null) }
     var deleting by remember { mutableStateOf<Note?>(null) }
+    var moving by remember { mutableStateOf<Note?>(null) }
+    var creatingFolder by remember { mutableStateOf(false) }
     val contents by remember(vaultId, folderId, reload) { repository.observeFolder(vaultId, folderId) }
         .collectAsState(initial = null)
     val scope = rememberCoroutineScope()
@@ -138,6 +140,9 @@ fun NoteListScreen(
                 },
                 actions = {
                     if (!isSearching) {
+                        IconButton(onClick = { creatingFolder = true }) {
+                            Icon(painterResource(R.drawable.ic_folder), contentDescription = "New folder")
+                        }
                         IconButton(onClick = { isSearching = true }) {
                             Icon(Icons.Default.Search, contentDescription = "Search")
                         }
@@ -165,6 +170,7 @@ fun NoteListScreen(
                 results = results,
                 onOpenNote = onOpenNote,
                 onRenameNote = { renaming = it },
+                onMoveNote = { moving = it },
                 onDeleteNote = { deleting = it },
                 modifier = Modifier
                     .fillMaxSize()
@@ -190,6 +196,7 @@ fun NoteListScreen(
                     note = note,
                     onClick = { onOpenNote(note) },
                     onRename = { renaming = note },
+                    onMove = { moving = note },
                     onDelete = { deleting = note },
                 )
             }
@@ -202,6 +209,24 @@ fun NoteListScreen(
             repository = repository,
             onRenamed = { renaming = null; reload++ },
             onDismiss = { renaming = null },
+        )
+    }
+    moving?.let { note ->
+        MoveNoteDialog(
+            note = note,
+            vaultId = vaultId,
+            repository = repository,
+            onMoved = { moving = null; reload++ },
+            onDismiss = { moving = null },
+        )
+    }
+    if (creatingFolder) {
+        NewFolderDialog(
+            vaultId = vaultId,
+            parentFolderId = folderId,
+            repository = repository,
+            onCreated = { creatingFolder = false; reload++ },
+            onDismiss = { creatingFolder = false },
         )
     }
     deleting?.let { note ->
@@ -235,8 +260,8 @@ private fun FolderRow(folder: Folder, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NoteRow(note: Note, onClick: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
-    NoteCard(onClick = onClick, onRename = onRename, onDelete = onDelete) {
+private fun NoteRow(note: Note, onClick: () -> Unit, onRename: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
+    NoteCard(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) {
         Column(modifier = Modifier.padding(WrriterTheme.spacing.s3)) {
             Text(note.title, style = WrriterTheme.textStyles.ui, color = WrriterTheme.colors.tx)
             Text(

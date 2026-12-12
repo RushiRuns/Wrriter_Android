@@ -2,7 +2,14 @@ package com.rushi.wrriter.ui.editor
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -35,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
@@ -44,12 +52,16 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.VaultRepository
 import com.rushi.wrriter.domain.NoteName
 import com.rushi.wrriter.domain.NoteNameCheck
+import com.rushi.wrriter.domain.SearchHit
+import com.rushi.wrriter.domain.WikiLinks
 import com.rushi.wrriter.ui.theme.WrriterTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -77,8 +89,12 @@ private const val AUTOSAVE_DEBOUNCE_MS = 600L
 @Composable
 fun EditorScreen(
     noteId: String,
+    /** The vault this note is in, which links between notes need. Blank turns links off. */
+    vaultId: String,
     repository: VaultRepository,
     onBack: () -> Unit,
+    /** Opens another note, such as one a [[link]] points at. */
+    onOpenNote: (noteId: String) -> Unit,
     /** Called with the note's new id after a rename; the screen is then reopened on it. */
     onRenamed: (newNoteId: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -97,6 +113,10 @@ fun EditorScreen(
     var askToDelete by remember { mutableStateOf(false) }
     var deleteFailed by remember { mutableStateOf(false) }
     var isDeleted by remember { mutableStateOf(false) }
+    var isOpeningLink by remember { mutableStateOf(false) }
+    var missingLink by remember { mutableStateOf<String?>(null) }
+    var showLinkedFrom by remember { mutableStateOf(false) }
+    var linkedFrom by remember { mutableStateOf<List<SearchHit>?>(null) }
     val saveMutex = remember { Mutex() }
     val scope = rememberCoroutineScope()
 
@@ -200,6 +220,35 @@ fun EditorScreen(
         }
     }
 
+    // Saves first so nothing typed is lost, then opens the note a link points at.
+    fun openNoteAfterSaving(noteIdToOpen: String) {
+        if (isOpeningLink) return
+        isOpeningLink = true
+        scope.launch {
+            if (saveIfChanged()) onOpenNote(noteIdToOpen)
+            isOpeningLink = false
+        }
+    }
+
+    fun openLink(target: String) {
+        if (isOpeningLink) return
+        isOpeningLink = true
+        scope.launch {
+            if (saveIfChanged()) {
+                val found = repository.findNoteByTitle(vaultId, target)
+                if (found != null) onOpenNote(found.id) else missingLink = target
+            }
+            isOpeningLink = false
+        }
+    }
+
+    LaunchedEffect(showLinkedFrom) {
+        if (showLinkedFrom) {
+            linkedFrom = null
+            linkedFrom = repository.findLinksTo(vaultId, title)
+        }
+    }
+
     // The system back button and gesture take the same path as the top bar arrow.
     BackHandler { saveNowAndLeave() }
 
@@ -289,11 +338,42 @@ fun EditorScreen(
                     visualTransformation = markdown,
                     onTextLayout = { textLayout = it },
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .onSizeChanged { visibleHeight = it.height }
                         .verticalScroll(rememberScrollState())
                         .bringIntoViewRequester(cursor),
                 )
+
+                if (vaultId.isNotEmpty()) {
+                    // Tapping a link only puts the cursor in it, so links can
+                    // still be edited; the button opens the one the cursor is in.
+                    val linkAtCursor = remember(field.text, field.selection) {
+                        if (field.selection.collapsed) WikiLinks.linkAt(field.text, field.selection.start) else null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (linkAtCursor != null) {
+                            TextButton(
+                                onClick = { openLink(linkAtCursor.target) },
+                                enabled = !isOpeningLink,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    "Open \"${linkAtCursor.target}\"",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        TextButton(onClick = { showLinkedFrom = true }) { Text("Linked from") }
+                    }
+                }
             }
         }
     }
@@ -325,6 +405,63 @@ fun EditorScreen(
             dismissButton = {
                 TextButton(onClick = { renameInput = null }, enabled = !isRenaming) { Text("Cancel") }
             },
+        )
+    }
+
+    missingLink?.let { target ->
+        val check = NoteName.check(target)
+        AlertDialog(
+            onDismissRequest = { missingLink = null },
+            title = { Text("No note called \"$target\"") },
+            text = { Text("There isn't a note with that name in this vault yet.") },
+            confirmButton = {
+                if (check is NoteNameCheck.Ok) {
+                    TextButton(onClick = {
+                        missingLink = null
+                        scope.launch {
+                            repository.createNote(vaultId, null, check.title)?.let { onOpenNote(it.id) }
+                        }
+                    }) { Text("Create it") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { missingLink = null }) { Text("Close") } },
+        )
+    }
+
+    if (showLinkedFrom) {
+        AlertDialog(
+            onDismissRequest = { showLinkedFrom = false },
+            title = { Text("Linked from") },
+            text = {
+                val hits = linkedFrom
+                when {
+                    hits == null -> Text("Looking through your notes…")
+                    hits.isEmpty() -> Text("No notes link to \"$title\" yet. Type [[$title]] in another note to link to this one.")
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(hits, key = { it.note.id }) { hit ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showLinkedFrom = false
+                                        openNoteAfterSaving(hit.note.id)
+                                    }
+                                    .padding(vertical = WrriterTheme.spacing.s2),
+                            ) {
+                                Text(hit.note.title, style = WrriterTheme.textStyles.ui, color = WrriterTheme.colors.tx)
+                                Text(
+                                    hit.snippet,
+                                    style = WrriterTheme.textStyles.small,
+                                    color = WrriterTheme.colors.tx2,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLinkedFrom = false }) { Text("Close") } },
         )
     }
 

@@ -2,10 +2,12 @@ package com.rushi.wrriter.data
 
 import android.net.Uri
 import com.rushi.wrriter.domain.FolderContents
+import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteSearch
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
+import com.rushi.wrriter.domain.WikiLinks
 import com.rushi.wrriter.domain.Vault
 import java.time.Instant
 import java.util.UUID
@@ -79,6 +81,21 @@ class FakeVaultRepository : VaultRepository {
         }
         return MutableStateFlow(SearchResults(hits, finished = true))
     }
+
+    override suspend fun moveNote(vaultId: String, noteId: String, targetFolderId: String?): MoveResult =
+        notes.value.find { it.id == noteId }?.let { MoveResult.Moved(it) } ?: MoveResult.Failed
+
+    override suspend fun createFolder(vaultId: String, parentFolderId: String?, name: String): CreateFolderResult =
+        CreateFolderResult.Created(Folder(id = "$vaultId/$name", name = name))
+
+    override suspend fun findNoteByTitle(vaultId: String, title: String): Note? =
+        notes.value.firstOrNull { it.vaultId == vaultId && it.title.equals(title, ignoreCase = true) }
+
+    override suspend fun findLinksTo(vaultId: String, title: String): List<SearchHit> =
+        notes.value.filter { it.vaultId == vaultId && !it.title.equals(title, ignoreCase = true) }.mapNotNull { note ->
+            val line = WikiLinks.firstLinkTo(contents[note.id].orEmpty(), title) ?: return@mapNotNull null
+            SearchHit(note.copy(preview = line), folderPath = "", snippet = line, inTitle = false)
+        }
 
     override suspend fun deleteNote(noteId: String): Boolean {
         val existed = notes.value.any { it.id == noteId }

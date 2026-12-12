@@ -6,6 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.sp
@@ -34,6 +35,7 @@ class MarkdownTransformation(private val colors: WrriterColors) : VisualTransfor
         MarkdownStyle.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
         MarkdownStyle.CODE -> SpanStyle(fontFamily = FontFamily.Monospace, background = colors.tile)
         MarkdownStyle.LIST_MARKER -> SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)
+        MarkdownStyle.LINK -> SpanStyle(color = colors.accent, textDecoration = TextDecoration.Underline)
         MarkdownStyle.SYNTAX -> SpanStyle(color = colors.tx3)
     }
 }

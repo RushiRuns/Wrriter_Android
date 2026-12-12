@@ -77,4 +77,17 @@ class MarkdownHighlighterTest {
         assertEquals(emptyList<String>(), styled(text, MarkdownStyle.HEADING_1))
         assertEquals(listOf("**bold**"), styled(text, MarkdownStyle.BOLD))
     }
+
+    @Test
+    fun `links to other notes are found whole`() {
+        val text = "See [[Trip plan]] and [[snake_case_name|label]] now"
+
+        assertEquals(listOf("[[Trip plan]]", "[[snake_case_name|label]]"), styled(text, MarkdownStyle.LINK))
+        assertEquals(emptyList<String>(), styled(text, MarkdownStyle.ITALIC))
+    }
+
+    @Test
+    fun `single brackets and empty links are not links`() {
+        assertEquals(emptyList<String>(), styled("[not] a [[]] link", MarkdownStyle.LINK))
+    }
 }

@@ -11,6 +11,7 @@ import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteSearch
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
+import com.rushi.wrriter.domain.WikiLinks
 import com.rushi.wrriter.domain.Vault
 import com.rushi.wrriter.domain.markdown.DecodedText
 import com.rushi.wrriter.domain.markdown.LineEnding
@@ -180,6 +181,99 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull() ?: return@withLock ""
         TextCodec.decode(bytes).content
+    }
+
+    override suspend fun moveNote(vaultId: String, noteId: String, targetFolderId: String?): MoveResult = fileLock.withLock {
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(noteId)
+            val file = DocumentFile.fromSingleUri(context, uri)
+            val target = openFolder(vaultId, targetFolderId)
+            if (file == null || !file.exists() || target == null || !target.isDirectory) return@withContext MoveResult.Failed
+
+            val sourceParentId = parentDocumentId(uri) ?: return@withContext MoveResult.Failed
+            val targetId = runCatching { DocumentsContract.getDocumentId(target.uri) }.getOrNull()
+                ?: return@withContext MoveResult.Failed
+            // Dropping a note back where it already is changes nothing.
+            if (sourceParentId == targetId) return@withContext MoveResult.Moved(toNote(file, vaultId, withPreview = false))
+
+            val name = file.name.orEmpty()
+            if (target.listFiles().any { it.name.equals(name, ignoreCase = true) }) return@withContext MoveResult.NameTaken
+
+            val sourceParentUri = runCatching { DocumentsContract.buildDocumentUriUsingTree(uri, sourceParentId) }.getOrNull()
+                ?: return@withContext MoveResult.Failed
+            val newUri = runCatching {
+                DocumentsContract.moveDocument(context.contentResolver, uri, sourceParentUri, target.uri)
+            }.getOrNull() ?: return@withContext MoveResult.Failed
+            val moved = DocumentFile.fromSingleUri(context, newUri)
+            if (moved == null || !moved.exists()) return@withContext MoveResult.Failed
+
+            decodedCache.remove(noteId)?.let { decodedCache[newUri.toString()] = it }
+            MoveResult.Moved(toNote(moved, vaultId, withPreview = false))
+        }
+    }
+
+    override suspend fun createFolder(vaultId: String, parentFolderId: String?, name: String): CreateFolderResult =
+        withContext(Dispatchers.IO) {
+            val parent = openFolder(vaultId, parentFolderId) ?: return@withContext CreateFolderResult.Failed
+            if (parent.listFiles().any { it.name.equals(name, ignoreCase = true) }) return@withContext CreateFolderResult.NameTaken
+            val created = runCatching { parent.createDirectory(name) }.getOrNull()
+                ?: return@withContext CreateFolderResult.Failed
+            CreateFolderResult.Created(Folder(id = created.uri.toString(), name = created.name.orEmpty()))
+        }
+
+    override suspend fun findNoteByTitle(vaultId: String, title: String): Note? = withContext(Dispatchers.IO) {
+        var found: Note? = null
+        scanNotes(vaultId) { file, _ ->
+            if (file.name.orEmpty().removeSuffix(".md").equals(title, ignoreCase = true)) {
+                found = toNote(file, vaultId, withPreview = false)
+                false
+            } else {
+                true
+            }
+        }
+        found
+    }
+
+    override suspend fun findLinksTo(vaultId: String, title: String): List<SearchHit> = withContext(Dispatchers.IO) {
+        val hits = mutableListOf<SearchHit>()
+        scanNotes(vaultId) { file, path ->
+            val ownTitle = file.name.orEmpty().removeSuffix(".md")
+            if (!ownTitle.equals(title, ignoreCase = true) && file.length() <= MAX_SEARCHED_FILE_BYTES) {
+                val line = WikiLinks.firstLinkTo(readForSearch(file.uri), title)
+                if (line != null) {
+                    hits += SearchHit(toNote(file, vaultId, withPreview = false).copy(preview = line), path, line, inTitle = false)
+                }
+            }
+            hits.size < NoteSearch.MAX_RESULTS
+        }
+        hits.sortedByDescending { it.note.updatedAt }
+    }
+
+    /** Visits every note in the vault, nearest the top folder first, with the
+     *  folder path it is in. [visit] returns false to stop. Skips dot folders. */
+    private suspend fun scanNotes(vaultId: String, visit: suspend (DocumentFile, String) -> Boolean) {
+        val root = openFolder(vaultId, null) ?: return
+        val folders = ArrayDeque<Pair<DocumentFile, String>>()
+        folders.add(root to "")
+        while (folders.isNotEmpty()) {
+            val (folder, path) = folders.removeFirst()
+            for (file in folder.listFiles()) {
+                currentCoroutineContext().ensureActive()
+                val name = file.name ?: continue
+                if (file.isDirectory) {
+                    if (!name.startsWith(".")) folders.add(file to if (path.isEmpty()) name else "$path / $name")
+                } else if (name.endsWith(".md") && file.isFile) {
+                    if (!visit(file, path)) return
+                }
+            }
+        }
+    }
+
+    /** The document id of the folder that holds the document at [uri], from its
+     *  path-style id ("primary:Documents/Vault/a.md"); null where ids aren't paths. */
+    private fun parentDocumentId(uri: Uri): String? {
+        val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        return id.substringBeforeLast('/', missingDelimiterValue = "").ifEmpty { null }
     }
 
     override suspend fun deleteNote(noteId: String): Boolean = fileLock.withLock {

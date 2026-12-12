@@ -47,4 +47,13 @@ class NoteNameTest {
     fun `other languages and punctuation are fine`() {
         assertEquals(NoteNameCheck.Ok("दिन 1 - Café (draft)"), NoteName.check("दिन 1 - Café (draft)"))
     }
+
+    @Test
+    fun `a folder name keeps a trailing md but follows the other rules`() {
+        assertEquals(NoteNameCheck.Ok("Archive.md"), NoteName.checkFolder("Archive.md"))
+        assertEquals(NoteNameCheck.Ok("Journal"), NoteName.checkFolder("  Journal "))
+        assertTrue(NoteName.checkFolder("a/b") is NoteNameCheck.Problem)
+        assertTrue(NoteName.checkFolder(".hidden") is NoteNameCheck.Problem)
+        assertTrue(NoteName.checkFolder("  ") is NoteNameCheck.Problem)
+    }
 }

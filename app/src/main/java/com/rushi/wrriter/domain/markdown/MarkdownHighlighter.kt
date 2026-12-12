@@ -7,6 +7,7 @@ import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_2
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_3
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.HEADING_MINOR
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.ITALIC
+import com.rushi.wrriter.domain.markdown.MarkdownStyle.LINK
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.LIST_MARKER
 import com.rushi.wrriter.domain.markdown.MarkdownStyle.SYNTAX
 
@@ -19,6 +20,9 @@ enum class MarkdownStyle {
     ITALIC,
     CODE,
     LIST_MARKER,
+
+    /** A `[[link]]` to another note. */
+    LINK,
 
     /** The `#`, `*` and `_` characters that do the formatting. */
     SYNTAX,
@@ -39,6 +43,7 @@ object MarkdownHighlighter {
     private val heading = Regex("""^ {0,3}(#{1,6})(?=\s|$)""")
     private val listMarker = Regex("""^\s*([-*+]|\d{1,9}[.)])(?=\s)""")
     private val inlineCode = Regex("""`[^`]+`""")
+    private val wikiLink = Regex("""\[\[[^\[\]]+?]]""")
 
     private data class Emphasis(val pattern: Regex, val delimiterLength: Int, val styles: List<MarkdownStyle>)
 
@@ -107,6 +112,12 @@ object MarkdownHighlighter {
 
         for (match in inlineCode.findAll(remaining.toString())) {
             add(match.range, CODE)
+            blank(match.range)
+        }
+
+        // Links come before emphasis so a name like [[snake_case_name]] stays whole.
+        for (match in wikiLink.findAll(remaining.toString())) {
+            add(match.range, LINK)
             blank(match.range)
         }
 
