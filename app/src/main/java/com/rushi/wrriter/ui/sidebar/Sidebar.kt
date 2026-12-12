@@ -1,5 +1,8 @@
 package com.rushi.wrriter.ui.sidebar
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -37,7 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +53,8 @@ import com.rushi.wrriter.data.VaultRepository
 import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.FolderTree
 import com.rushi.wrriter.domain.Vault
+import com.rushi.wrriter.quicknote.QuickNotePrefs
+import com.rushi.wrriter.quicknote.QuickNoteService
 import com.rushi.wrriter.ui.notelist.SectionLabel
 import com.rushi.wrriter.ui.theme.WrriterTheme
 import kotlinx.coroutines.Dispatchers
@@ -117,7 +126,62 @@ fun Sidebar(
             }
         }
         HorizontalDivider(color = WrriterTheme.colors.line)
+        QuickNoteSwitch()
         VaultButton(vaultId = vaultId, repository = repository, onSwitchVault = onSwitchVault)
+    }
+}
+
+/** Turns the floating quick note button on and off. */
+@Composable
+private fun QuickNoteSwitch() {
+    val context = LocalContext.current
+    val prefs = remember { QuickNotePrefs(context) }
+    var isOn by remember { mutableStateOf(prefs.isEnabled && Settings.canDrawOverlays(context)) }
+
+    fun set(on: Boolean) {
+        prefs.isEnabled = on
+        isOn = on
+        if (on) QuickNoteService.startIfEnabled(context) else QuickNoteService.stop(context)
+    }
+
+    // Android only lets the user allow drawing over other apps, on its own screen.
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Settings.canDrawOverlays(context)) set(true)
+    }
+    fun toggle(on: Boolean) {
+        if (on && !Settings.canDrawOverlays(context)) {
+            askPermission.launch(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+            )
+        } else {
+            set(on)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .padding(horizontal = WrriterTheme.spacing.s2)
+            .fillMaxWidth()
+            .clip(WrriterTheme.radii.small)
+            .toggleable(value = isOn, role = Role.Switch, onValueChange = ::toggle)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = WrriterTheme.spacing.s2),
+        horizontalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_compose),
+            contentDescription = null,
+            tint = WrriterTheme.colors.tx2,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            "Quick note button",
+            style = WrriterTheme.textStyles.ui,
+            color = WrriterTheme.colors.tx,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = isOn, onCheckedChange = null)
     }
 }
 

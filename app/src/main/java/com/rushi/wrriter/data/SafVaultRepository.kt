@@ -349,16 +349,33 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         return vault
     }
 
-    override suspend fun createNote(vaultId: String, folderId: String?, title: String): Note? = withContext(Dispatchers.IO) {
-        val folder = openFolder(vaultId, folderId) ?: return@withContext null
-        val safeTitle = title.ifBlank { "Untitled" }
-        val file = folder.createFile("text/markdown", "$safeTitle.md") ?: return@withContext null
-        val initialContent = "# $safeTitle\n\n"
-        context.contentResolver.openOutputStream(file.uri, "wt")?.use {
-            it.write(initialContent.toByteArray(Charsets.UTF_8))
+    override suspend fun createNote(vaultId: String, folderId: String?, title: String, content: String): Note? =
+        withContext(Dispatchers.IO) {
+            val folder = openFolder(vaultId, folderId) ?: return@withContext null
+            val safeTitle = title.ifBlank { "Untitled" }
+            val file = folder.createFile("text/markdown", "$safeTitle.md") ?: return@withContext null
+            if (!writeBytes(file.uri, content.toByteArray(Charsets.UTF_8))) {
+                file.delete()
+                return@withContext null
+            }
+            decodedCache[file.uri.toString()] = DecodedText(content = content, hadBom = false, lineEnding = LineEnding.LF)
+            toNote(file, vaultId, withPreview = false)
         }
-        decodedCache[file.uri.toString()] = DecodedText(content = initialContent, hadBom = false, lineEnding = LineEnding.LF)
-        toNote(file, vaultId, withPreview = false)
+
+    override suspend fun ensureFolder(vaultId: String, name: String): String? = withContext(Dispatchers.IO) {
+        val root = openFolder(vaultId, null) ?: return@withContext null
+        val existing = root.child(name)
+        val folder = when {
+            existing == null -> root.createDirectory(name)
+            existing.isDirectory -> existing
+            else -> null
+        }
+        folder?.uri?.toString()
+    }
+
+    override fun startVaultName(): String? {
+        val id = startVaultId()
+        return vaults.value.find { it.id == id }?.name
     }
 
     override suspend fun renameNote(noteId: String, newTitle: String): RenameResult = fileLock.withLock {

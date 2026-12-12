@@ -2,4 +2,6 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- Text handles in the quick note popup; see values-night. -->
+    <color name="quick_note_selection">#FFAD8500</color>
 </resources>

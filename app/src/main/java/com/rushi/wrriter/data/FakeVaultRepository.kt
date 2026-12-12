@@ -78,7 +78,11 @@ class FakeVaultRepository : VaultRepository {
         return vault
     }
 
-    override suspend fun createNote(vaultId: String, folderId: String?, title: String): Note {
+    override suspend fun ensureFolder(vaultId: String, name: String): String = name
+
+    override fun startVaultName(): String? = vaults.value.firstOrNull()?.name
+
+    override suspend fun createNote(vaultId: String, folderId: String?, title: String, content: String): Note {
         val id = UUID.randomUUID().toString()
         val note = Note(id = id, vaultId = vaultId, title = title, preview = "", updatedAt = Instant.now())
         contents[id] = ""

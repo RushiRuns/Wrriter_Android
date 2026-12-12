@@ -63,8 +63,21 @@ interface VaultRepository {
      *  responsible for having already requested the picker; this just persists it. */
     fun addVault(treeUri: Uri): Vault
 
-    /** Creates a note in [folderId], or in the vault's top folder if null. */
-    suspend fun createNote(vaultId: String, folderId: String? = null, title: String = "Untitled"): Note?
+    /** Creates a note in [folderId], or in the vault's top folder if null,
+     *  holding [content]. A name already in use gets a number after it. */
+    suspend fun createNote(
+        vaultId: String,
+        folderId: String? = null,
+        title: String = "Untitled",
+        content: String = "# $title\n\n",
+    ): Note?
+
+    /** The id of the folder called [name] in the vault's top folder, made if it
+     *  isn't there. */
+    suspend fun ensureFolder(vaultId: String, name: String): String?
+
+    /** The name of the vault [startVaultId] gives. */
+    fun startVaultName(): String?
 
     /** Renames the note's file to "[newTitle].md". The file's text is not touched.
      *  A renamed file can get a new id, so callers must switch to the id in
