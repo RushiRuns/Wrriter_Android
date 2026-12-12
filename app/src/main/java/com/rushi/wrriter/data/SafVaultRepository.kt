@@ -3,6 +3,7 @@ package com.rushi.wrriter.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.rushi.wrriter.domain.Folder
@@ -19,6 +20,7 @@ import com.rushi.wrriter.domain.Vault
 import com.rushi.wrriter.domain.markdown.DecodedText
 import com.rushi.wrriter.domain.markdown.LineEnding
 import com.rushi.wrriter.domain.markdown.TextCodec
+import java.io.File
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -53,9 +55,9 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     // LF/no-BOM, which is the common case for a note this app itself created.
     private val decodedCache = mutableMapOf<String, DecodedText>()
 
-    // What a failed save tried to write, so that what it left in the file isn't
-    // taken for a change made by someone else.
-    private val failedWrites = mutableMapOf<String, ByteArray>()
+    // Saves not yet known to be whole. Kept out of backups: an entry only means
+    // something on the phone that made it.
+    private val journal = SaveJournal(File(context.noBackupFilesDir, "pending-saves"))
 
     override fun observeVaults(): Flow<List<Vault>> = vaults
 
@@ -109,6 +111,8 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }
 
     override fun observeFolder(vaultId: String, folderId: String?): Flow<FolderContents> = flow {
+        // Before anything is shown, so no note is listed cut short.
+        fileLock.withLock { journal.all().forEach(::finishSave) }
         emit(listFolder(vaultId, folderId))
     }.flowOn(Dispatchers.IO)
 
@@ -120,6 +124,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     override suspend fun readNoteContent(noteId: String): String? = fileLock.withLock {
         withContext(Dispatchers.IO) {
+            journal.get(noteId)?.let(::finishSave)
             val bytes = readBytes(Uri.parse(noteId)) ?: return@withContext null
             val decoded = TextCodec.decode(bytes)
             decodedCache[noteId] = decoded
@@ -136,14 +141,16 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
                 // A file that can't be read can't be checked, so it isn't written over.
                 val onDisk = readBytes(uri) ?: return@withContext SaveResult.Failed
                 var copyName: String? = null
-                if (OutsideChange.wouldBeLost(onDisk, replacing, content, failedWrites[noteId])) {
-                    copyName = keepCopy(uri, onDisk) ?: return@withContext SaveResult.Failed
+                if (OutsideChange.wouldBeLost(onDisk, replacing, content, journal.get(noteId)?.intended)) {
+                    copyName = keepCopy(uri, onDisk, "External") ?: return@withContext SaveResult.Failed
                 }
-                if (!writeBytes(uri, bytes)) {
-                    failedWrites[noteId] = bytes
+                // The entry stays until the file is whole, to be finished later
+                // if this is cut off or fails.
+                if (!journal.put(PendingSave(noteId, intended = bytes, previous = onDisk))) {
                     return@withContext SaveResult.Failed
                 }
-                failedWrites.remove(noteId)
+                if (!writeBytes(uri, bytes)) return@withContext SaveResult.Failed
+                journal.remove(noteId)
                 decodedCache[noteId] = shape.copy(content = content)
                 if (copyName == null) SaveResult.Saved else SaveResult.SavedKeepingCopy(copyName)
             }
@@ -154,13 +161,30 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }.getOrNull()
 
     private fun writeBytes(uri: Uri, bytes: ByteArray): Boolean = runCatching {
-        // No stream means nothing was written, so that is a failure too.
-        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+        // No descriptor means nothing was written, so that is a failure too.
+        val descriptor = checkNotNull(context.contentResolver.openFileDescriptor(uri, "wt"))
+        ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { stream ->
+            stream.write(bytes)
+            // Onto the disk before the save counts. Not every provider can.
+            runCatching { stream.fd.sync() }
+        }
     }.isSuccess
+
+    /** Deals with a save that was cut off or failed. It stays in the journal if
+     *  its text still couldn't be put into the vault. */
+    private fun finishSave(save: PendingSave) {
+        val uri = Uri.parse(save.noteId)
+        val done = when (recoveryFor(readBytes(uri), save)) {
+            Recovery.ALREADY_SAVED -> true
+            Recovery.FINISH_WRITE -> writeBytes(uri, save.intended)
+            Recovery.KEEP_COPY -> keepCopy(uri, save.intended, "Recovered") != null
+        }
+        if (done) journal.remove(save.noteId)
+    }
 
     /** Puts [bytes] in a new file beside the note at [noteUri], never over one
      *  that is there. Returns the new note's name, or null if it couldn't. */
-    private fun keepCopy(noteUri: Uri, bytes: ByteArray): String? = runCatching {
+    private fun keepCopy(noteUri: Uri, bytes: ByteArray, label: String): String? = runCatching {
         val parentId = parentDocumentId(noteUri) ?: return null
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(noteUri, parentId)
         val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return null
@@ -169,7 +193,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // The first name that is free, or that an earlier try already used to
         // keep exactly this version.
         val name = generateSequence(1) { it + 1 }
-            .map { OutsideChange.copyName(title, it) }
+            .map { OutsideChange.copyName(title, it, label) }
             .first { name ->
                 val existing = files["$name.md".lowercase()]
                 existing == null || readBytes(existing.uri)?.contentEquals(bytes) == true
@@ -377,7 +401,10 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         withContext(Dispatchers.IO) {
             val file = DocumentFile.fromSingleUri(context, Uri.parse(noteId))
             val deleted = file != null && file.exists() && runCatching { file.delete() }.getOrDefault(false)
-            if (deleted) decodedCache.remove(noteId)
+            if (deleted) {
+                decodedCache.remove(noteId)
+                journal.remove(noteId)
+            }
             deleted
         }
     }

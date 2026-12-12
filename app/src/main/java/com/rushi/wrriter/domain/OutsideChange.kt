@@ -24,6 +24,6 @@ object OutsideChange {
     }
 
     /** The desktop's names for the copy: "Name (External)", then "Name (External 2)". */
-    fun copyName(title: String, number: Int): String =
-        if (number <= 1) "$title (External)" else "$title (External $number)"
+    fun copyName(title: String, number: Int, label: String = "External"): String =
+        if (number <= 1) "$title ($label)" else "$title ($label $number)"
 }
