@@ -3,6 +3,9 @@ package com.rushi.wrriter.data
 import android.net.Uri
 import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.NoteSearch
+import com.rushi.wrriter.domain.SearchHit
+import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.Vault
 import java.time.Instant
 import java.util.UUID
@@ -66,5 +69,31 @@ class FakeVaultRepository : VaultRepository {
         contents[id] = ""
         notes.update { it + note }
         return note
+    }
+
+    override fun searchNotes(vaultId: String, query: String): Flow<SearchResults> {
+        val words = NoteSearch.words(query)
+        val hits = notes.value.filter { it.vaultId == vaultId }.mapNotNull { note ->
+            val match = NoteSearch.match(note.title, contents[note.id].orEmpty(), words) ?: return@mapNotNull null
+            SearchHit(note.copy(preview = match.snippet), folderPath = "", snippet = match.snippet, inTitle = match.inTitle)
+        }
+        return MutableStateFlow(SearchResults(hits, finished = true))
+    }
+
+    override suspend fun deleteNote(noteId: String): Boolean {
+        val existed = notes.value.any { it.id == noteId }
+        notes.update { list -> list.filterNot { it.id == noteId } }
+        contents.remove(noteId)
+        return existed
+    }
+
+    override suspend fun renameNote(noteId: String, newTitle: String): RenameResult {
+        val note = notes.value.find { it.id == noteId } ?: return RenameResult.Failed
+        if (notes.value.any { it.id != noteId && it.title.equals(newTitle, ignoreCase = true) }) {
+            return RenameResult.NameTaken
+        }
+        val renamed = note.copy(title = newTitle)
+        notes.update { list -> list.map { if (it.id == noteId) renamed else it } }
+        return RenameResult.Renamed(renamed)
     }
 }

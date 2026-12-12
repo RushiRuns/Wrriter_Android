@@ -3,10 +3,14 @@ package com.rushi.wrriter.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.NoteSearch
+import com.rushi.wrriter.domain.SearchHit
+import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.Vault
 import com.rushi.wrriter.domain.markdown.DecodedText
 import com.rushi.wrriter.domain.markdown.LineEnding
@@ -14,6 +18,8 @@ import com.rushi.wrriter.domain.markdown.TextCodec
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
@@ -104,6 +110,101 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         toNote(file, vaultId, withPreview = false)
     }
 
+    override suspend fun renameNote(noteId: String, newTitle: String): RenameResult = fileLock.withLock {
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(noteId)
+            val file = DocumentFile.fromSingleUri(context, uri)
+            if (file == null || !file.exists()) return@withContext RenameResult.Failed
+
+            val newName = "$newTitle.md"
+            if (file.name == newName) return@withContext RenameResult.Renamed(toNote(file, "", withPreview = false))
+            if (siblingNames(uri).any { it.equals(newName, ignoreCase = true) && !it.equals(file.name, ignoreCase = true) }) {
+                return@withContext RenameResult.NameTaken
+            }
+
+            val newUri = runCatching { DocumentsContract.renameDocument(context.contentResolver, uri, newName) }.getOrNull()
+                ?: return@withContext RenameResult.Failed
+            val renamed = DocumentFile.fromSingleUri(context, newUri)
+            if (renamed == null || !renamed.exists()) return@withContext RenameResult.Failed
+
+            // Keep how the file's bytes were shaped, under its new id.
+            decodedCache.remove(noteId)?.let { decodedCache[newUri.toString()] = it }
+            RenameResult.Renamed(toNote(renamed, "", withPreview = false))
+        }
+    }
+
+    override fun searchNotes(vaultId: String, query: String): Flow<SearchResults> = flow {
+        val words = NoteSearch.words(query)
+        val root = openFolder(vaultId, null)
+        if (words.isEmpty() || root == null) {
+            emit(SearchResults(emptyList(), finished = true))
+            return@flow
+        }
+
+        // Walks every folder, reading each note once, and shows what it has
+        // found after each match. Results are ranked as they grow: notes whose
+        // name has every word first, then the most recently changed.
+        val hits = mutableListOf<SearchHit>()
+        fun ranked() = hits.sortedWith(compareByDescending<SearchHit> { it.inTitle }.thenByDescending { it.note.updatedAt })
+        val folders = ArrayDeque<Pair<DocumentFile, String>>()
+        folders.add(root to "")
+        while (folders.isNotEmpty()) {
+            val (folder, path) = folders.removeFirst()
+            for (file in folder.listFiles()) {
+                currentCoroutineContext().ensureActive()
+                val name = file.name ?: continue
+                if (file.isDirectory) {
+                    // Dot folders (.obsidian, .trash, .git) hold app data, not notes.
+                    if (!name.startsWith(".")) folders.add(file to if (path.isEmpty()) name else "$path / $name")
+                    continue
+                }
+                if (!name.endsWith(".md") || !file.isFile) continue
+
+                // A huge file is matched by name only rather than read whole.
+                val content = if (file.length() > MAX_SEARCHED_FILE_BYTES) "" else readForSearch(file.uri)
+                val match = NoteSearch.match(name.removeSuffix(".md"), content, words) ?: continue
+                val note = toNote(file, vaultId, withPreview = false).copy(preview = match.snippet)
+                hits += SearchHit(note, folderPath = path, snippet = match.snippet, inTitle = match.inTitle)
+                if (hits.size >= NoteSearch.MAX_RESULTS) {
+                    emit(SearchResults(ranked(), finished = true, limited = true))
+                    return@flow
+                }
+                emit(SearchResults(ranked(), finished = false))
+            }
+        }
+        emit(SearchResults(ranked(), finished = true))
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun readForSearch(uri: Uri): String = fileLock.withLock {
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return@withLock ""
+        TextCodec.decode(bytes).content
+    }
+
+    override suspend fun deleteNote(noteId: String): Boolean = fileLock.withLock {
+        withContext(Dispatchers.IO) {
+            val file = DocumentFile.fromSingleUri(context, Uri.parse(noteId))
+            val deleted = file != null && file.exists() && runCatching { file.delete() }.getOrDefault(false)
+            if (deleted) decodedCache.remove(noteId)
+            deleted
+        }
+    }
+
+    /** The file names in the same folder as the document at [noteUri]. A
+     *  document URI doesn't point at its folder, so this finds it from the
+     *  document's path-style id ("primary:Documents/Vault/a.md"). Where ids
+     *  aren't paths it finds nothing, and the rename itself has the last word. */
+    private fun siblingNames(noteUri: Uri): List<String> {
+        val id = runCatching { DocumentsContract.getDocumentId(noteUri) }.getOrNull() ?: return emptyList()
+        val parentId = id.substringBeforeLast('/', missingDelimiterValue = "")
+        if (parentId.isEmpty()) return emptyList()
+        val parentUri = runCatching { DocumentsContract.buildDocumentUriUsingTree(noteUri, parentId) }.getOrNull()
+            ?: return emptyList()
+        val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return emptyList()
+        return runCatching { parent.listFiles().mapNotNull { it.name } }.getOrDefault(emptyList())
+    }
+
     private fun openFolder(vaultId: String, folderId: String?): DocumentFile? {
         val vault = vaults.value.find { it.id == vaultId } ?: return null
         // A subfolder's id is a document URI inside the vault's tree, which
@@ -155,5 +256,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // Shared by every instance: a recreated activity gets a new repository,
         // and its read must not catch the old one's last save half-written.
         val fileLock = Mutex()
+
+        const val MAX_SEARCHED_FILE_BYTES = 5L * 1024 * 1024
     }
 }

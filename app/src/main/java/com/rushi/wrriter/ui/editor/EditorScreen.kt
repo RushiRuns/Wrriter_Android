@@ -14,10 +14,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,12 +36,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.VaultRepository
+import com.rushi.wrriter.domain.NoteName
+import com.rushi.wrriter.domain.NoteNameCheck
 import com.rushi.wrriter.ui.theme.WrriterTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -66,6 +79,8 @@ fun EditorScreen(
     noteId: String,
     repository: VaultRepository,
     onBack: () -> Unit,
+    /** Called with the note's new id after a rename; the screen is then reopened on it. */
+    onRenamed: (newNoteId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var title by remember { mutableStateOf("") }
@@ -76,6 +91,12 @@ fun EditorScreen(
     var saveFailed by remember { mutableStateOf(false) }
     var askToLeave by remember { mutableStateOf(false) }
     var isLeaving by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf<TextFieldValue?>(null) }
+    var renameProblem by remember { mutableStateOf<String?>(null) }
+    var isRenaming by remember { mutableStateOf(false) }
+    var askToDelete by remember { mutableStateOf(false) }
+    var deleteFailed by remember { mutableStateOf(false) }
+    var isDeleted by remember { mutableStateOf(false) }
     val saveMutex = remember { Mutex() }
     val scope = rememberCoroutineScope()
 
@@ -100,7 +121,8 @@ fun EditorScreen(
             val text = field.text
             // A failed write can leave the file half-written, so after one, save
             // again even if the text is back to what was last saved.
-            if (isLoaded && (saveFailed || text != lastSaved)) {
+            // Once the file is deleted a save must not bring it back.
+            if (isLoaded && !isDeleted && (saveFailed || text != lastSaved)) {
                 saveFailed = !repository.saveNoteContent(noteId, text)
                 if (!saveFailed) lastSaved = text
             }
@@ -127,6 +149,57 @@ fun EditorScreen(
         }
     }
 
+    // Saves first so the text is on disk under the old name, then renames. A
+    // renamed file can have a new id, so the screen is reopened on that one.
+    fun renameTo(input: String) {
+        val check = NoteName.check(input)
+        if (check is NoteNameCheck.Problem) {
+            renameProblem = check.message
+            return
+        }
+        val newTitle = (check as NoteNameCheck.Ok).title
+        if (newTitle == title) {
+            renameInput = null
+            return
+        }
+        if (isRenaming) return
+        isRenaming = true
+        scope.launch {
+            if (!saveIfChanged()) {
+                renameProblem = "Couldn't save your changes first, so the name wasn't changed."
+            } else {
+                when (val result = repository.renameNote(noteId, newTitle)) {
+                    is RenameResult.Renamed -> {
+                        renameInput = null
+                        onRenamed(result.note.id)
+                    }
+                    RenameResult.NameTaken -> renameProblem = "A note with that name already exists here."
+                    RenameResult.Failed -> renameProblem = "Couldn't rename this note."
+                }
+            }
+            isRenaming = false
+        }
+    }
+
+    fun deleteNote() {
+        if (isLeaving) return
+        isLeaving = true
+        scope.launch {
+            val deleted = withContext(NonCancellable) {
+                saveMutex.withLock {
+                    repository.deleteNote(noteId).also { if (it) isDeleted = true }
+                }
+            }
+            if (deleted) {
+                askToDelete = false
+                onBack()
+            } else {
+                isLeaving = false
+                deleteFailed = true
+            }
+        }
+    }
+
     // The system back button and gesture take the same path as the top bar arrow.
     BackHandler { saveNowAndLeave() }
 
@@ -145,6 +218,22 @@ fun EditorScreen(
                 navigationIcon = {
                     IconButton(onClick = { saveNowAndLeave() }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (isLoaded) {
+                        IconButton(onClick = {
+                            renameProblem = null
+                            renameInput = TextFieldValue(title, selection = TextRange(0, title.length))
+                        }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Rename")
+                        }
+                        IconButton(onClick = {
+                            deleteFailed = false
+                            askToDelete = true
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        }
                     }
                 },
             )
@@ -207,6 +296,56 @@ fun EditorScreen(
                 )
             }
         }
+    }
+
+    renameInput?.let { input ->
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        AlertDialog(
+            onDismissRequest = { if (!isRenaming) renameInput = null },
+            title = { Text("Rename note") },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = {
+                        renameInput = it
+                        renameProblem = null
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { renameTo(input.text) }),
+                    isError = renameProblem != null,
+                    supportingText = renameProblem?.let { message -> { Text(message) } },
+                    modifier = Modifier.focusRequester(focus),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { renameTo(input.text) }, enabled = !isRenaming) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameInput = null }, enabled = !isRenaming) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (askToDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!isLeaving) askToDelete = false },
+            title = { Text("Delete \"$title\"?") },
+            text = {
+                Text(
+                    if (deleteFailed) "Couldn't delete this note."
+                    else "This deletes the file and can't be undone.",
+                    color = if (deleteFailed) WrriterTheme.colors.danger else Color.Unspecified,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { deleteNote() }, enabled = !isLeaving) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { askToDelete = false }, enabled = !isLeaving) { Text("Cancel") }
+            },
+        )
     }
 
     if (askToLeave) {

@@ -66,6 +66,14 @@ fun WrriterNavHost(
                 noteId = noteId,
                 repository = repository,
                 onBack = { navController.popBackStack() },
+                onRenamed = { newNoteId ->
+                    // The renamed file has a new id, so replace this screen with
+                    // one for it; rotating or restoring would otherwise reopen
+                    // the old, now missing, file.
+                    navController.navigate(WrriterDestination.Editor(newNoteId).route) {
+                        popUpTo(WrriterDestination.Editor.ROUTE_PATTERN) { inclusive = true }
+                    }
+                },
             )
         }
     }
