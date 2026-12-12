@@ -25,6 +25,11 @@ interface VaultRepository {
     /** Records [vaultId] as the one used last. */
     fun rememberVault(vaultId: String)
 
+    /** The id in the vault's `.wrriter/vault.json`, which is made first if there
+     *  is none. Null if there is none to be had: the vault can't be written, or
+     *  it sits inside another one or holds one, which the desktop app refuses. */
+    suspend fun ensureVaultMarker(vaultId: String): String?
+
     /** Every folder in the vault with its note count, or null if the vault
      *  can't be read. Skips dot folders. */
     suspend fun folderTree(vaultId: String): FolderNode?

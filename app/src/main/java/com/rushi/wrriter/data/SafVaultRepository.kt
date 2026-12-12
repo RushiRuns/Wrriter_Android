@@ -18,6 +18,7 @@ import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.WikiLinks
 import com.rushi.wrriter.domain.Vault
+import com.rushi.wrriter.domain.VaultMarker
 import com.rushi.wrriter.domain.markdown.DecodedText
 import com.rushi.wrriter.domain.markdown.LineEnding
 import com.rushi.wrriter.domain.markdown.TextCodec
@@ -74,6 +75,78 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }
 
     override fun rememberVault(vaultId: String) = store.saveLastVaultId(vaultId)
+
+    override suspend fun ensureVaultMarker(vaultId: String): String? = withContext(Dispatchers.IO) {
+        val vault = vaults.value.find { it.id == vaultId } ?: return@withContext null
+        ensureMarker(vault, isNew = false)
+    }
+
+    /** [isNew] is true as the vault is added, which is when a copy of a vault
+     *  already here is told apart from it. */
+    private fun ensureMarker(vault: Vault, isNew: Boolean): String? = synchronized(markerLock) {
+        runCatching {
+            val root = DocumentFile.fromTreeUri(context, Uri.parse(vault.uri)) ?: return null
+            val existing = readMarker(root)
+            val folder = treeDocumentId(vault) ?: return null
+            val others = vaults.value.filter { it.id != vault.id && treeDocumentId(it) != folder }
+            if (existing != null) {
+                // A copied folder carries the original's id, and is its own vault.
+                val isCopy = isNew && others.any { other ->
+                    DocumentFile.fromTreeUri(context, Uri.parse(other.uri))?.let(::readMarker) == existing
+                }
+                return if (isCopy) writeMarker(root) else existing
+            }
+            val isNested = others.any { other ->
+                treeDocumentId(other)?.let { VaultMarker.isInside(folder, it) } == true
+            } || holdsAMarker(root)
+            if (isNested) null else writeMarker(root)
+        }.getOrNull()
+    }
+
+    private fun treeDocumentId(vault: Vault): String? =
+        runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(vault.uri)) }.getOrNull()
+
+    private fun DocumentFile.child(name: String): DocumentFile? =
+        listFiles().firstOrNull { it.name.equals(name, ignoreCase = true) }
+
+    /** Null if there is no id there. Throws if the file is there but can't be
+     *  read, so that it isn't written over with a new id. */
+    private fun readMarker(folder: DocumentFile): String? {
+        val file = folder.child(VaultMarker.FOLDER)?.child(VaultMarker.FILE) ?: return null
+        val bytes = checkNotNull(readBytes(file.uri))
+        return VaultMarker.idIn(bytes.toString(Charsets.UTF_8))
+    }
+
+    private fun writeMarker(root: DocumentFile): String? {
+        val folder = root.child(VaultMarker.FOLDER) ?: root.createDirectory(VaultMarker.FOLDER) ?: return null
+        // A provider may change a name it doesn't like; that would be no marker.
+        if (!folder.isDirectory || !folder.name.equals(VaultMarker.FOLDER, ignoreCase = true)) return null
+        val file = folder.child(VaultMarker.FILE)
+            ?: folder.createFile("application/json", VaultMarker.FILE)
+            ?: return null
+        val id = UUID.randomUUID().toString()
+        return id.takeIf { writeBytes(file.uri, VaultMarker.content(id).toByteArray(Charsets.UTF_8)) }
+    }
+
+    /** Whether a folder below [root] is a vault already, looked for as far as the
+     *  desktop app looks. */
+    private fun holdsAMarker(root: DocumentFile): Boolean {
+        var level = listOf(root)
+        var looked = 0
+        repeat(MARKER_SCAN_DEPTH) {
+            level = level.flatMap { folder ->
+                folder.listFiles().filter { child ->
+                    val name = child.name.orEmpty()
+                    child.isDirectory && !name.startsWith(".") && !name.equals("attachments", ignoreCase = true)
+                }
+            }
+            for (folder in level) {
+                if (++looked > MARKER_SCAN_MAX_FOLDERS) return false
+                if (folder.child(VaultMarker.FOLDER)?.child(VaultMarker.FILE) != null) return true
+            }
+        }
+        return false
+    }
 
     override suspend fun folderTree(vaultId: String): FolderNode? = withContext(Dispatchers.IO) {
         val vault = vaults.value.find { it.id == vaultId } ?: return@withContext null
@@ -272,6 +345,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         val vault = Vault(id = UUID.randomUUID().toString(), name = name, uri = treeUri.toString())
         store.saveVault(vault)
         vaults.update { it + vault }
+        ensureMarker(vault, isNew = true)
         return vault
     }
 
@@ -526,8 +600,11 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // Shared by every instance: a recreated activity gets a new repository,
         // and its read must not catch the old one's last save half-written.
         val fileLock = Mutex()
+        val markerLock = Any()
 
         const val MAX_SEARCHED_FILE_BYTES = 5L * 1024 * 1024
         const val SETTLE_MS = 500L
+        const val MARKER_SCAN_DEPTH = 4
+        const val MARKER_SCAN_MAX_FOLDERS = 2000
     }
 }

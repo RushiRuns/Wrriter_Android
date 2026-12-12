@@ -61,7 +61,10 @@ fun WrriterNavHost(
             val folderId = backStackEntry.arguments
                 ?.getString(WrriterDestination.NoteList.ARG_FOLDER_ID)
 
-            LaunchedEffect(vaultId) { repository.rememberVault(vaultId) }
+            LaunchedEffect(vaultId) {
+                repository.rememberVault(vaultId)
+                repository.ensureVaultMarker(vaultId)
+            }
 
             NoteListScreen(
                 vaultId = vaultId,

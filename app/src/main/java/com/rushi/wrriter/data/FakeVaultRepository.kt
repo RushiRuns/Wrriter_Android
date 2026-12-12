@@ -46,6 +46,8 @@ class FakeVaultRepository : VaultRepository {
 
     override fun rememberVault(vaultId: String) = Unit
 
+    override suspend fun ensureVaultMarker(vaultId: String): String = vaultId
+
     override suspend fun folderTree(vaultId: String): FolderNode =
         FolderNode(id = null, name = "Personal", noteCount = notes.value.count { it.vaultId == vaultId }, children = emptyList())
 
