@@ -78,7 +78,11 @@ class FakeVaultRepository : VaultRepository {
         return vault
     }
 
-    override suspend fun ensureFolder(vaultId: String, name: String): String = name
+    override suspend fun ensureFolder(vaultId: String, path: String): String = path
+
+    override suspend fun hasFolder(vaultId: String, path: String): Boolean = true
+
+    override suspend fun readAttachment(noteId: String, path: String): ByteArray? = null
 
     override fun startVaultName(): String? = vaults.value.firstOrNull()?.name
 

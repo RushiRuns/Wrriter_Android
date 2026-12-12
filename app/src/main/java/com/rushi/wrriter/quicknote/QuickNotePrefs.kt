@@ -1,9 +1,10 @@
 package com.rushi.wrriter.quicknote
 
 import android.content.Context
+import com.rushi.wrriter.domain.QuickNote
 
-/** Whether the floating button is on, where it sits, and what has been typed
- *  into the popup but not saved yet. */
+/** Whether the floating button is on, where it sits, where its notes go, and
+ *  what has been typed into the popup but not saved yet. */
 class QuickNotePrefs(context: Context) {
     private val prefs = context.getSharedPreferences("wrriter_quick_note", Context.MODE_PRIVATE)
 
@@ -19,6 +20,12 @@ class QuickNotePrefs(context: Context) {
     var height: Float
         get() = prefs.getFloat("height", 0.4f)
         set(value) = prefs.edit().putFloat("height", value).apply()
+
+    /** Where captures in this vault go: a path from its top folder, "" being
+     *  that folder itself. Inbox until another is chosen. */
+    fun folder(vaultId: String): String = prefs.getString("folder_$vaultId", null) ?: QuickNote.FOLDER
+
+    fun setFolder(vaultId: String, path: String) = prefs.edit().putString("folder_$vaultId", path).apply()
 
     var draftTitle: String
         get() = prefs.getString("title", "").orEmpty()

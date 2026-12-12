@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import com.rushi.wrriter.domain.Attachments
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.FolderNode
@@ -362,15 +363,36 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             toNote(file, vaultId, withPreview = false)
         }
 
-    override suspend fun ensureFolder(vaultId: String, name: String): String? = withContext(Dispatchers.IO) {
-        val root = openFolder(vaultId, null) ?: return@withContext null
-        val existing = root.child(name)
-        val folder = when {
-            existing == null -> root.createDirectory(name)
-            existing.isDirectory -> existing
-            else -> null
+    override suspend fun ensureFolder(vaultId: String, path: String): String? = withContext(Dispatchers.IO) {
+        var folder = openFolder(vaultId, null) ?: return@withContext null
+        for (name in path.split('/')) {
+            val existing = folder.child(name)
+            folder = when {
+                existing == null -> folder.createDirectory(name) ?: return@withContext null
+                existing.isDirectory -> existing
+                else -> return@withContext null
+            }
         }
-        folder?.uri?.toString()
+        folder.uri.toString()
+    }
+
+    override suspend fun readAttachment(noteId: String, path: String): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            val note = Uri.parse(noteId)
+            val root = DocumentsContract.getTreeDocumentId(note)
+            val id = Attachments.resolve(root, DocumentsContract.getDocumentId(note), path)
+                ?: return@runCatching null
+            val file = DocumentsContract.buildDocumentUriUsingTree(note, id)
+            context.contentResolver.openInputStream(file)?.use { it.readBytes() }
+        }.getOrNull()
+    }
+
+    override suspend fun hasFolder(vaultId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        var folder = openFolder(vaultId, null) ?: return@withContext false
+        for (name in path.split('/')) {
+            folder = folder.child(name)?.takeIf { it.isDirectory } ?: return@withContext false
+        }
+        true
     }
 
     override fun startVaultName(): String? {

@@ -4,8 +4,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 
-/** A capture waiting to be written into the vault. */
-data class Capture(val id: String, val title: String, val body: String)
+/** A capture waiting to be written into [folder] of a vault. */
+data class Capture(val id: String, val title: String, val body: String, val vaultId: String, val folder: String)
 
 /**
  * Captures that have been saved on screen but may not be in the vault yet. The
@@ -14,13 +14,13 @@ data class Capture(val id: String, val title: String, val body: String)
  */
 class QuickNoteOutbox(private val dir: File) {
     /** Null if the text couldn't be stored. */
-    fun add(title: String, body: String): Capture? = runCatching {
+    fun add(title: String, body: String, vaultId: String, folder: String): Capture? = runCatching {
         dir.mkdirs()
-        // One line for the title, the rest is the note.
-        val capture = Capture(UUID.randomUUID().toString(), title.replace('\n', ' '), body)
+        // A line each for the vault, folder and title; the rest is the note.
+        val capture = Capture(UUID.randomUUID().toString(), title.replace('\n', ' '), body, vaultId, folder)
         val partial = File(dir, "${capture.id}.tmp")
         FileOutputStream(partial).use { stream ->
-            stream.write("${capture.title}\n${capture.body}".toByteArray(Charsets.UTF_8))
+            stream.write("$vaultId\n$folder\n${capture.title}\n${capture.body}".toByteArray(Charsets.UTF_8))
             stream.fd.sync()
         }
         check(partial.renameTo(File(dir, capture.id)))
@@ -33,8 +33,8 @@ class QuickNoteOutbox(private val dir: File) {
         .sortedBy { it.lastModified() }
         .mapNotNull { file ->
             runCatching {
-                val text = file.readText(Charsets.UTF_8)
-                Capture(file.name, text.substringBefore('\n'), text.substringAfter('\n'))
+                val (vaultId, folder, title, body) = file.readText(Charsets.UTF_8).split('\n', limit = 4)
+                Capture(file.name, title, body, vaultId, folder)
             }.getOrNull()
         }
 

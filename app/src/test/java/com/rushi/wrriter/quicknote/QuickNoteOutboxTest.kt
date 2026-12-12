@@ -14,7 +14,7 @@ class QuickNoteOutboxTest {
 
     @Test
     fun aCaptureIsKeptUntilRemoved() {
-        val added = outbox().add("Title", "first\n\nsecond\n")!!
+        val added = outbox().add("Title", "first\n\nsecond\n", "vault", "Watch later")!!
         assertEquals(listOf(added), outbox().all())
         assertEquals("first\n\nsecond\n", outbox().all().single().body)
 
@@ -24,15 +24,16 @@ class QuickNoteOutboxTest {
 
     @Test
     fun anEmptyTitleStaysEmpty() {
-        outbox().add("", "only a note")
+        outbox().add("", "only a note", "vault", "")
         val kept = outbox().all().single()
         assertEquals("", kept.title)
         assertEquals("only a note", kept.body)
+        assertEquals("", kept.folder)
     }
 
     @Test
     fun aTitleStaysOnOneLine() {
-        outbox().add("two\nlines", "")
+        outbox().add("two\nlines", "", "vault", "Inbox")
         assertEquals("two lines", outbox().all().single().title)
     }
 

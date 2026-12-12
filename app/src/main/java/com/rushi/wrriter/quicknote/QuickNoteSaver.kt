@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Writes captures into the last used vault's Inbox, behind the user's back so
+ * Writes captures into the folder chosen for them, behind the user's back so
  * they can carry on at once. It outlives the popup and the button.
  */
 object QuickNoteSaver {
@@ -35,27 +35,38 @@ object QuickNoteSaver {
                 if (waiting.isEmpty()) return@withLock
                 val repository = SafVaultRepository(app)
                 var failed = false
+                var saved: Capture? = null
                 for (capture in waiting) {
                     if (runCatching { write(repository, capture) }.getOrDefault(false)) {
                         outbox.remove(capture.id)
+                        saved = capture
                     } else {
                         failed = true
                     }
                 }
-                val message = when {
-                    failed -> "Couldn't save your note. It's kept and will be tried again."
-                    announce -> "Saved to ${QuickNote.FOLDER}"
-                    else -> return@withLock
+                // The folder's own name, or the vault's for its top folder.
+                val place = saved?.folder?.substringAfterLast('/')?.ifEmpty { repository.startVaultName() }
+                withContext(Dispatchers.Main) {
+                    if (failed) {
+                        val message = "Couldn't save your note. It's kept and will be tried again."
+                        Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+                    } else if (announce && place != null) {
+                        SavedBadge.show(app, "Saved to $place")
+                    }
                 }
-                withContext(Dispatchers.Main) { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
             }
         }
     }
 
     private suspend fun write(repository: VaultRepository, capture: Capture): Boolean {
-        val vaultId = repository.startVaultId() ?: return false
-        val folderId = repository.ensureFolder(vaultId, QuickNote.FOLDER) ?: return false
+        // Null is the vault's top folder.
+        val folderId = if (capture.folder.isEmpty()) {
+            null
+        } else {
+            repository.ensureFolder(capture.vaultId, capture.folder) ?: return false
+        }
         val name = QuickNote.fileName(capture.title, capture.body, LocalDateTime.now())
-        return repository.createNote(vaultId, folderId, name, QuickNote.content(capture.title, capture.body)) != null
+        val content = QuickNote.content(capture.title, capture.body)
+        return repository.createNote(capture.vaultId, folderId, name, content) != null
     }
 }

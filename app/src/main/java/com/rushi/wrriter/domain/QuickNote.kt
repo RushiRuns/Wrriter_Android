@@ -12,8 +12,29 @@ object QuickNote {
     const val FOLDER = "Inbox"
 
     private const val MAX_NAME = 60
+    private const val ATTACHMENTS = "attachments"
     private val forbidden = setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|')
     private val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm")
+
+    /** A folder a capture can go into. [path] is from the vault's top folder,
+     *  which is "" itself; [depth] is how far to indent it. */
+    data class Choice(val path: String, val name: String, val depth: Int)
+
+    /** Inbox first, whether or not it has been made yet, then the vault's own
+     *  top folder and every folder in it but the one holding attachments. */
+    fun choices(tree: FolderNode): List<Choice> {
+        val result = mutableListOf(Choice(FOLDER, FOLDER, 0), Choice("", tree.name, 0))
+        fun add(folder: FolderNode, parent: String, depth: Int) {
+            val path = if (parent.isEmpty()) folder.name else "$parent/${folder.name}"
+            val isAttachments = parent.isEmpty() && folder.name.equals(ATTACHMENTS, ignoreCase = true)
+            if (isAttachments) return
+            // Inbox is listed already; what is inside it is still added.
+            if (!path.equals(FOLDER, ignoreCase = true)) result += Choice(path, folder.name, depth)
+            folder.children.forEach { add(it, path, depth + 1) }
+        }
+        tree.children.forEach { add(it, "", 0) }
+        return result
+    }
 
     /** The file name, without ".md". It is always one that can be used, so a
      *  capture is never held up over a character in its title. */

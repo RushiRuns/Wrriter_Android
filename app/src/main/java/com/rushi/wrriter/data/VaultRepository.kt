@@ -72,9 +72,16 @@ interface VaultRepository {
         content: String = "# $title\n\n",
     ): Note?
 
-    /** The id of the folder called [name] in the vault's top folder, made if it
-     *  isn't there. */
-    suspend fun ensureFolder(vaultId: String, name: String): String?
+    /** The id of the folder at [path] below the vault's top folder, such as
+     *  "Projects/Ideas", making whatever part of it isn't there. */
+    suspend fun ensureFolder(vaultId: String, path: String): String?
+
+    /** The bytes of the file that [path], written in the note [noteId], leads
+     *  to. Null if there is none inside the vault. */
+    suspend fun readAttachment(noteId: String, path: String): ByteArray?
+
+    /** Whether there is a folder at [path]. */
+    suspend fun hasFolder(vaultId: String, path: String): Boolean
 
     /** The name of the vault [startVaultId] gives. */
     fun startVaultName(): String?

@@ -10,6 +10,22 @@ class QuickNoteTest {
     private fun name(title: String, body: String = "") = QuickNote.fileName(title, body, now)
 
     @Test
+    fun inboxComesFirstAndAttachmentsAreLeftOut() {
+        fun folder(name: String, vararg children: FolderNode) = FolderNode(name, name, 0, children.toList())
+        val tree = folder(
+            "Vault",
+            folder("attachments"),
+            folder("Inbox", folder("Old")),
+            folder("Watch later", folder("attachments")),
+        )
+        assertEquals(
+            listOf("Inbox", "", "Inbox/Old", "Watch later", "Watch later/attachments"),
+            QuickNote.choices(tree).map { it.path },
+        )
+        assertEquals("Vault", QuickNote.choices(tree)[1].name)
+    }
+
+    @Test
     fun theTitleNamesTheNote() {
         assertEquals("Groceries", name("  Groceries ", "milk"))
     }
