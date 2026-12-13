@@ -103,7 +103,7 @@ fun Sidebar(
                 TreeRow(
                     name = "Notes",
                     icon = R.drawable.ic_notes,
-                    count = tree?.noteCount,
+                    count = tree?.let(FolderTree::allNotes),
                     selected = folderId == null,
                     onClick = { onOpenFolder(null) },
                 )

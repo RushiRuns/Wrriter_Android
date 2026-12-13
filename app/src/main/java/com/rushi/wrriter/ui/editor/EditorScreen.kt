@@ -88,6 +88,7 @@ import com.rushi.wrriter.domain.NoteNameCheck
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.WikiLinks
 import com.rushi.wrriter.domain.markdown.Links
+import com.rushi.wrriter.domain.markdown.MarkdownSpan
 import com.rushi.wrriter.domain.markdown.MarkdownStyle
 import com.rushi.wrriter.domain.markdown.MarkdownHighlighter
 import com.rushi.wrriter.ui.theme.WrriterTheme
@@ -352,6 +353,16 @@ fun EditorScreen(
         }
     }
 
+    // A [[note]] link, or any other kind.
+    fun openSpan(span: MarkdownSpan) {
+        val address = span.url ?: return
+        if (span.style != MarkdownStyle.LINK) {
+            followAddress(address)
+        } else if (vaultId.isNotEmpty()) {
+            WikiLinks.targetOf(address)?.let(::openLink)
+        }
+    }
+
     // The system back button and gesture take the same path as the top bar arrow.
     BackHandler { saveNowAndLeave() }
 
@@ -510,7 +521,6 @@ fun EditorScreen(
                     )
                     val globe = painterResource(R.drawable.ic_globe)
                     val currentSpans by rememberUpdatedState(spans)
-                    val currentRevealed by rememberUpdatedState(revealed)
                     val currentShown by rememberUpdatedState(shown)
                     CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
                         Box {
@@ -531,17 +541,23 @@ fun EditorScreen(
                                 .drawBehind {
                                     textLayout?.let { drawMarkdownDecorations(it, spans, colors, globe, shown) }
                                 }
-                                // A tap on a link follows it. On the line being
-                                // typed on it places the cursor instead.
+                                // A tap on a link follows it; holding it puts
+                                // the cursor there, to change it.
                                 .openLinksOnTap(
                                     linkAt = { position ->
+                                        textLayout?.let { linkUnder(it, currentSpans, currentShown, position) }
+                                    },
+                                    open = ::openSpan,
+                                    hold = { position ->
                                         textLayout?.let { layout ->
-                                            linkUnder(layout, currentSpans, currentShown, position)
-                                                ?.takeIf { currentRevealed?.contains(it.start) != true }
-                                                ?.url
+                                            val at = currentShown.original(layout.getOffsetForPosition(position))
+                                            field = field.copy(
+                                                selection = TextRange(at.coerceIn(0, field.text.length)),
+                                            )
+                                            editorFocus.requestFocus()
+                                            keyboard?.show()
                                         }
                                     },
-                                    open = ::followAddress,
                                 ),
                         )
                         textLayout?.let { layout ->
@@ -560,7 +576,7 @@ fun EditorScreen(
                                     Unit
                                 }
                                 when (block) {
-                                    is TableBlock -> TableView(block, edit)
+                                    is TableBlock -> TableView(block, edit, ::openSpan)
                                     is ImageBlock -> ImageView(
                                         image = block,
                                         pictures = pictures,
@@ -574,47 +590,10 @@ fun EditorScreen(
                     }
                 }
 
-                // Tapping a [[link]] only puts the cursor in it, so links can
-                // still be edited; the button opens the one the cursor is in.
-                val linkAtCursor = remember(field.text, field.selection, vaultId) {
-                    if (vaultId.isEmpty() || !field.selection.collapsed) null
-                    else WikiLinks.linkAt(field.text, field.selection.start)
-                }
-                val webLinkAtCursor = if (!isFocused || !field.selection.collapsed) null else spans.firstOrNull {
-                    it.style == MarkdownStyle.WEB_LINK && field.selection.start in it.start..it.end &&
-                        it.url?.let(Links::webAddress) != null
-                }
-                if (vaultId.isNotEmpty() || webLinkAtCursor != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (linkAtCursor != null) {
-                            TextButton(
-                                onClick = { openLink(linkAtCursor.target) },
-                                enabled = !isOpeningLink,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    "Open \"${linkAtCursor.target}\"",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        } else if (webLinkAtCursor != null) {
-                            TextButton(
-                                onClick = { followAddress(webLinkAtCursor.url.orEmpty()) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Open link", modifier = Modifier.fillMaxWidth())
-                            }
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-                        if (vaultId.isNotEmpty()) {
-                            TextButton(onClick = { showLinkedFrom = true }) { Text("Linked from") }
-                        }
+                if (vaultId.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { showLinkedFrom = true }) { Text("Linked from") }
                     }
                 }
             }

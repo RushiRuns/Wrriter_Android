@@ -250,7 +250,7 @@ fun NoteListScreen(
             Text(
                 if (folderId != null && contents?.name.isNullOrEmpty()) {
                     "This folder was moved or deleted outside Wrriter."
-                } else if (contents?.folders.isNullOrEmpty()) {
+                } else if (folderId == null || contents?.folders.isNullOrEmpty()) {
                     "No notes here yet."
                 } else {
                     "No notes here. Its folders are in the sidebar."

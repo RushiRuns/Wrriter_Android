@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -200,13 +201,28 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // Before anything is shown, so no note is listed cut short.
         fileLock.withLock { journal.all().forEach(::finishSave) }
         emitAll(
-            changesIn(folderChildrenUri(vaultId, folderId)).transform {
+            watched(vaultId, folderId).transform {
                 emitFolder(vaultId, folderId)
                 // A sync can touch many files in a row; take them together.
                 delay(SETTLE_MS)
             },
         )
     }.flowOn(Dispatchers.IO)
+
+    /** Changes to what [observeFolder] lists: for "Notes", in any folder. */
+    private fun watched(vaultId: String, folderId: String?): Flow<Unit> {
+        val top = folderChildrenUri(vaultId, folderId)
+        if (folderId != null || top == null) return changesIn(top)
+        return flow {
+            val folders = runCatching { below(children(top)) }.getOrDefault(emptyList())
+                .plus(runCatching { children(top) }.getOrDefault(emptyList()))
+                .filter { it.isFolder && !it.name.startsWith(".") }
+                .map {
+                    DocumentsContract.buildChildDocumentsUriUsingTree(it.uri, DocumentsContract.getDocumentId(it.uri))
+                }
+            emitAll((folders + top).map(::changesIn).merge().conflate())
+        }
+    }
 
     override fun cachedFolder(vaultId: String, folderId: String?): FolderContents? =
         folderCache[folderKey(vaultId, folderId)]
@@ -650,6 +666,24 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         return found
     }
 
+    /** Everything in the folders among [top], however deep. Skips dot folders. */
+    private suspend fun below(top: List<Child>): List<Child> {
+        val found = mutableListOf<Child>()
+        val folders = ArrayDeque(top.filter { it.isFolder && !it.name.startsWith(".") })
+        while (folders.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val folder = folders.removeFirst().uri
+            val inside = runCatching {
+                children(
+                    DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder)),
+                )
+            }.getOrDefault(emptyList())
+            found += inside
+            folders.addAll(inside.filter { it.isFolder && !it.name.startsWith(".") })
+        }
+        return found
+    }
+
     /** Lists a folder: at once with the previews already known, then again as
      *  the others are read, top of the list first. */
     private suspend fun FlowCollector<FolderContents>.emitFolder(vaultId: String, folderId: String?) {
@@ -666,7 +700,9 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             .filter { it.isFolder && !it.name.startsWith(".") }
             .map { Folder(id = it.uri.toString(), name = it.name) }
             .sortedBy { it.name.lowercase() }
-        val files = listed
+        // "Notes" holds every note in the vault, as on the desktop.
+        val inside = if (folderId == null) listed + below(listed) else listed
+        val files = inside
             .filter { !it.isFolder && it.name.endsWith(".md") }
             .sortedByDescending { it.modified }
 

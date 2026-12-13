@@ -155,7 +155,7 @@ object MarkdownHighlighter {
 
         // Links come before emphasis so a name like [[snake_case_name]] stays whole.
         for (match in wikiLink.findAll(remaining.toString())) {
-            add(match.range, LINK)
+            add(match.range, LINK, match.value.removeSurrounding("[[", "]]"))
             // [[Note|words]] reads as "words", so the name and the bar are syntax too.
             val bar = match.value.indexOf('|')
             val opening = if (bar >= 0 && bar < match.value.length - 3) bar + 1 else 2

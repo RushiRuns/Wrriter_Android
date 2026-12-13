@@ -57,6 +57,7 @@ import com.rushi.wrriter.domain.markdown.Block
 import com.rushi.wrriter.domain.markdown.CellAlign
 import com.rushi.wrriter.domain.markdown.CodeBlock
 import com.rushi.wrriter.domain.markdown.InlineText
+import com.rushi.wrriter.domain.markdown.MarkdownSpan
 import com.rushi.wrriter.domain.markdown.MarkdownStyle
 import com.rushi.wrriter.domain.markdown.ShownText
 import com.rushi.wrriter.domain.markdown.TableBlock
@@ -167,7 +168,7 @@ private val CELL_PADDING = 12.dp
  * A tap on a cell calls [onEdit] with where that cell is written.
  */
 @Composable
-fun TableView(table: TableBlock, onEdit: (cursor: Int) -> Unit) {
+fun TableView(table: TableBlock, onEdit: (cursor: Int) -> Unit, onOpen: (MarkdownSpan) -> Unit) {
     val colors = WrriterTheme.colors
     val header = WrriterTheme.textStyles.ui.copy(
         fontSize = 13.sp,
@@ -230,15 +231,24 @@ fun TableView(table: TableBlock, onEdit: (cursor: Int) -> Unit) {
                                 }
                                 .padding(horizontal = CELL_PADDING, vertical = if (r == 0) 8.dp else 11.dp),
                         ) {
+                            var cellLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                            val links = remember(cell.text) { InlineText.of(cell.text).spans }
                             Text(
                                 texts[r][c],
+                                onTextLayout = { cellLayout = it },
                                 style = styleAt(r, c),
                                 textAlign = when (table.aligns[c]) {
                                     CellAlign.CENTER -> TextAlign.Center
                                     CellAlign.RIGHT -> TextAlign.End
                                     else -> TextAlign.Start
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().openLinksOnTap(
+                                    linkAt = { position ->
+                                        cellLayout?.let { linkUnder(it, links, ShownText(emptyList()), position) }
+                                    },
+                                    open = onOpen,
+                                    hold = { onEdit(cell.cursor) },
+                                ),
                             )
                         }
                     }

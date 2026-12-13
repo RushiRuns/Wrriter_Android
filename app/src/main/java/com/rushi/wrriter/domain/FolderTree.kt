@@ -13,6 +13,9 @@ data class FolderNode(
 data class FolderTreeRow(val folder: FolderNode, val depth: Int)
 
 object FolderTree {
+    /** The notes in [folder] and every folder under it. */
+    fun allNotes(folder: FolderNode): Int = folder.noteCount + folder.children.sumOf(::allNotes)
+
     /** The folders under [root] that can be seen, in order: a folder's own
      *  folders show only if it is in [expanded]. */
     fun visibleRows(root: FolderNode, expanded: Set<String>): List<FolderTreeRow> {
