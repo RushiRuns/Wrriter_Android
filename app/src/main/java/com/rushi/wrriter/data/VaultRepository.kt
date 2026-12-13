@@ -39,6 +39,9 @@ interface VaultRepository {
      *  vault's top folder. */
     fun observeFolder(vaultId: String, folderId: String? = null): Flow<FolderContents>
 
+    /** What [observeFolder] last found there, to show while it looks again. */
+    fun cachedFolder(vaultId: String, folderId: String? = null): FolderContents? = null
+
     suspend fun getNote(noteId: String): Note?
 
     /** Emits when collection starts, and again when something in the note's

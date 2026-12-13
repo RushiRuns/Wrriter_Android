@@ -27,7 +27,7 @@ object NoteListText {
      *  that only repeats [title] is skipped, since the list already shows it. */
     fun preview(content: String, title: String): String {
         var isFirst = true
-        for (raw in content.lineSequence()) {
+        for (raw in FrontMatter.split(content).body.lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty()) continue
             val isTitle = isFirst && isTitleHeading(line, title)
@@ -57,8 +57,12 @@ object NoteListText {
     fun isTitleHeading(line: String, title: String): Boolean {
         if (!line.startsWith("# ")) return false
         val heading = line.substring(2).trim()
-        return heading == title || heading == title.replace(copyNumber, "")
+        // A file name can't hold some signs a heading can, such as a colon.
+        return letters(heading).let { it == letters(title) || it == letters(title.replace(copyNumber, "")) } &&
+            letters(heading).isNotEmpty() || heading == title
     }
+
+    private fun letters(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
 
     /** The line above an open note: "17 October 2026 at 08:12". */
     fun editorDate(updatedAt: Instant, zone: ZoneId): String =

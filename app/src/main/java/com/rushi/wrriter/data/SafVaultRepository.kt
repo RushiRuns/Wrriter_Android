@@ -28,7 +28,12 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -196,12 +201,17 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         fileLock.withLock { journal.all().forEach(::finishSave) }
         emitAll(
             changesIn(folderChildrenUri(vaultId, folderId)).transform {
-                emit(listFolder(vaultId, folderId))
+                emitFolder(vaultId, folderId)
                 // A sync can touch many files in a row; take them together.
                 delay(SETTLE_MS)
             },
         )
     }.flowOn(Dispatchers.IO)
+
+    override fun cachedFolder(vaultId: String, folderId: String?): FolderContents? =
+        folderCache[folderKey(vaultId, folderId)]
+
+    private fun folderKey(vaultId: String, folderId: String?) = "$vaultId\n${folderId.orEmpty()}"
 
     override fun noteChanges(noteId: String): Flow<Unit> {
         val uri = Uri.parse(noteId)
@@ -598,26 +608,108 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         return DocumentFile.fromTreeUri(context, Uri.parse(folderId ?: vault.uri))
     }
 
-    private fun listFolder(vaultId: String, folderId: String?): FolderContents {
-        val folder = openFolder(vaultId, folderId)
-            ?: return FolderContents(name = "", folders = emptyList(), notes = emptyList())
-        val (directories, files) = folder.listFiles().partition { it.isDirectory }
-        return FolderContents(
-            name = folder.name.orEmpty(),
-            folders = directories
-                .map { Folder(id = it.uri.toString(), name = it.name.orEmpty()) }
-                // Dot folders (.obsidian, .trash, .git) hold app data, not notes.
-                .filterNot { it.name.startsWith(".") }
-                .sortedBy { it.name.lowercase() },
-            notes = files
-                .filter { it.isFile && it.name?.endsWith(".md") == true }
-                .map { toNote(it, vaultId, withPreview = true) }
-                .sortedByDescending { it.updatedAt },
-        )
+    /** A file as one listing of its folder describes it. */
+    private class Child(
+        val uri: Uri,
+        val name: String,
+        val isFolder: Boolean,
+        val modified: Long,
+        val size: Long,
+    )
+
+    private data class CachedPreview(val modified: Long, val size: Long, val text: String)
+
+    // One query for the whole folder. Asking a DocumentFile for each name, type
+    // and date is a query every time, which is slow with hundreds of notes.
+    private fun children(childrenUri: Uri): List<Child> {
+        val found = mutableListOf<Child>()
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_SIZE,
+            ),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(1) ?: continue
+                found += Child(
+                    uri = DocumentsContract.buildDocumentUriUsingTree(childrenUri, cursor.getString(0)),
+                    name = name,
+                    isFolder = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
+                    modified = cursor.getLong(3),
+                    size = cursor.getLong(4),
+                )
+            }
+        }
+        return found
     }
 
+    /** Lists a folder: at once with the previews already known, then again as
+     *  the others are read, top of the list first. */
+    private suspend fun FlowCollector<FolderContents>.emitFolder(vaultId: String, folderId: String?) {
+        val childrenUri = folderChildrenUri(vaultId, folderId)
+        val listed = childrenUri?.let { runCatching { children(it) }.getOrNull() }
+        if (listed == null) {
+            emit(FolderContents(name = "", folders = emptyList(), notes = emptyList()))
+            return
+        }
+        val key = folderKey(vaultId, folderId)
+        val name = folderCache[key]?.name ?: openFolder(vaultId, folderId)?.name.orEmpty()
+        val folders = listed
+            // Dot folders (.obsidian, .trash, .git) hold app data, not notes.
+            .filter { it.isFolder && !it.name.startsWith(".") }
+            .map { Folder(id = it.uri.toString(), name = it.name) }
+            .sortedBy { it.name.lowercase() }
+        val files = listed
+            .filter { !it.isFolder && it.name.endsWith(".md") }
+            .sortedByDescending { it.modified }
+
+        fun known(file: Child) = previewCache[file.uri.toString()]
+        suspend fun emitNow() {
+            val notes = files.map { file ->
+                Note(
+                    id = file.uri.toString(),
+                    vaultId = vaultId,
+                    title = titleOf(file.name),
+                    // An old preview is better than none until the new one is in.
+                    preview = known(file)?.text.orEmpty(),
+                    updatedAt = Instant.ofEpochMilli(file.modified),
+                )
+            }
+            val contents = FolderContents(name = name, folders = folders, notes = notes)
+            folderCache[key] = contents
+            emit(contents)
+        }
+
+        emitNow()
+        val stale = files.filter { file ->
+            known(file).let { it == null || it.modified != file.modified || it.size != file.size }
+        }
+        stale.chunked(PREVIEWS_PER_UPDATE).forEach { batch ->
+            batch.chunked(PREVIEWS_AT_ONCE).forEach { few ->
+                coroutineScope {
+                    few.map { file ->
+                        async {
+                            val text = readPreview(file.uri, titleOf(file.name))
+                            previewCache[file.uri.toString()] = CachedPreview(file.modified, file.size, text)
+                        }
+                    }.awaitAll()
+                }
+            }
+            emitNow()
+        }
+    }
+
+    private fun titleOf(fileName: String) = fileName.removeSuffix(".md").ifBlank { "Untitled" }
+
     private fun toNote(file: DocumentFile, vaultId: String, withPreview: Boolean): Note {
-        val title = file.name.orEmpty().removeSuffix(".md").ifBlank { "Untitled" }
+        val title = titleOf(file.name.orEmpty())
         val preview = if (withPreview) readPreview(file.uri, title) else ""
         return Note(
             id = file.uri.toString(),
@@ -641,6 +733,12 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         val fileLock = Mutex()
         val markerLock = Any()
 
+        // Kept while the app runs, so going back to a folder shows it at once.
+        val folderCache = ConcurrentHashMap<String, FolderContents>()
+        val previewCache = ConcurrentHashMap<String, CachedPreview>()
+
+        const val PREVIEWS_AT_ONCE = 8
+        const val PREVIEWS_PER_UPDATE = 48
         const val MAX_SEARCHED_FILE_BYTES = 5L * 1024 * 1024
         const val SETTLE_MS = 500L
         const val MARKER_SCAN_DEPTH = 4

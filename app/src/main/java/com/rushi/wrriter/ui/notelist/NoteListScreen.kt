@@ -87,7 +87,7 @@ fun NoteListScreen(
     var creatingFolder by remember { mutableStateOf(false) }
     // Only watched while the app is on screen, and read afresh when it returns.
     val contents by remember(vaultId, folderId, reload) { repository.observeFolder(vaultId, folderId) }
-        .collectAsStateWithLifecycle(initialValue = null)
+        .collectAsStateWithLifecycle(initialValue = repository.cachedFolder(vaultId, folderId))
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
     val scope = rememberCoroutineScope()

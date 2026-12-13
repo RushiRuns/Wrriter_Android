@@ -81,6 +81,7 @@ import com.rushi.wrriter.domain.markdown.TableBlock
 import com.rushi.wrriter.data.RenameResult
 import com.rushi.wrriter.data.SaveResult
 import com.rushi.wrriter.data.VaultRepository
+import com.rushi.wrriter.domain.FrontMatter
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteName
 import com.rushi.wrriter.domain.NoteNameCheck
@@ -139,6 +140,8 @@ fun EditorScreen(
     var updatedAt by remember { mutableStateOf<Instant?>(null) }
     var field by remember { mutableStateOf(TextFieldValue("")) }
     var isLoaded by remember { mutableStateOf(false) }
+    // The note's properties block, which is kept out of the text field.
+    var header by remember { mutableStateOf("") }
     var loadFailed by remember { mutableStateOf(false) }
     var lastSaved by remember { mutableStateOf("") }
     var saveFailed by remember { mutableStateOf(false) }
@@ -170,17 +173,22 @@ fun EditorScreen(
             loadFailed = true
             return@LaunchedEffect
         }
-        field = TextFieldValue(content)
+        val parts = FrontMatter.split(content)
+        header = parts.header
+        field = TextFieldValue(parts.body)
         lastSaved = content
         isLoaded = true
     }
+
+    // The whole file, as it would be saved.
+    fun fullText() = FrontMatter.join(header, field.text)
 
     // Returns false if there are changes that couldn't be written.
     // NonCancellable: once a save is under way it has to finish, even if another
     // keystroke restarts the debounce or the screen is torn down.
     suspend fun saveIfChanged(): Boolean = withContext(NonCancellable) {
         saveMutex.withLock {
-            val text = field.text
+            val text = fullText()
             // A failed write can leave the file half-written, so after one, save
             // again even if the text is back to what was last saved.
             // Once the file is deleted a save must not bring it back.
@@ -198,7 +206,7 @@ fun EditorScreen(
     }
 
     LaunchedEffect(field.text, isLoaded) {
-        if (!isLoaded || (field.text == lastSaved && !saveFailed)) return@LaunchedEffect
+        if (!isLoaded || (fullText() == lastSaved && !saveFailed)) return@LaunchedEffect
         delay(AUTOSAVE_DEBOUNCE_MS)
         saveIfChanged()
     }
@@ -217,12 +225,14 @@ fun EditorScreen(
 
     // With nothing unsaved, a change made elsewhere is simply shown.
     suspend fun reloadIfUnchanged() = saveMutex.withLock {
-        if (!isLoaded || isDeleted || saveFailed || field.text != lastSaved) return@withLock
+        if (!isLoaded || isDeleted || saveFailed || fullText() != lastSaved) return@withLock
         val onDisk = repository.readNoteContent(noteId) ?: return@withLock
         // Checked again: something may have been typed while the file was read.
-        if (onDisk == lastSaved || field.text != lastSaved) return@withLock
-        val cursor = field.selection.start.coerceAtMost(onDisk.length)
-        field = TextFieldValue(onDisk, TextRange(cursor))
+        if (onDisk == lastSaved || fullText() != lastSaved) return@withLock
+        val parts = FrontMatter.split(onDisk)
+        header = parts.header
+        val cursor = field.selection.start.coerceAtMost(parts.body.length)
+        field = TextFieldValue(parts.body, TextRange(cursor))
         lastSaved = onDisk
         updatedAt = repository.getNote(noteId)?.updatedAt
     }

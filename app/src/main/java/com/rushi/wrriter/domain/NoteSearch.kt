@@ -43,8 +43,10 @@ object NoteSearch {
             return null
         }
         val inTitle = words.all { title.contains(it, ignoreCase = true) }
-        val first = words.map { content.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull()
-        val snippet = if (first != null) around(content, first) else opening(content)
+        // The line shown comes from the text, not the hidden properties block.
+        val body = FrontMatter.split(content).body
+        val first = words.map { body.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull()
+        val snippet = if (first != null) around(body, first) else opening(body)
         return NoteMatch(snippet, inTitle)
     }
 
