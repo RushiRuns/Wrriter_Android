@@ -11,4 +11,5 @@ data class Note(
     val title: String,
     val preview: String,
     val updatedAt: Instant,
+    val pinned: Boolean = false,
 )

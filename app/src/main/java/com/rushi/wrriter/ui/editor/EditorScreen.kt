@@ -141,6 +141,7 @@ fun EditorScreen(
     var updatedAt by remember { mutableStateOf<Instant?>(null) }
     var field by remember { mutableStateOf(TextFieldValue("")) }
     var isLoaded by remember { mutableStateOf(false) }
+    var isPinned by remember { mutableStateOf(false) }
     // The note's properties block, which is kept out of the text field.
     var header by remember { mutableStateOf("") }
     var loadFailed by remember { mutableStateOf(false) }
@@ -363,6 +364,23 @@ fun EditorScreen(
         }
     }
 
+    // Read each time the screen comes back, as another device may have changed it.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch { isPinned = repository.isPinned(vaultId, noteId) }
+    }
+
+    fun togglePin() {
+        scope.launch {
+            val pin = !isPinned
+            if (repository.setPinned(vaultId, noteId, pin)) {
+                isPinned = pin
+            } else {
+                val problem = if (pin) "Couldn't pin this note." else "Couldn't unpin this note."
+                Toast.makeText(context, problem, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     // The system back button and gesture take the same path as the top bar arrow.
     BackHandler { saveNowAndLeave() }
 
@@ -397,6 +415,14 @@ fun EditorScreen(
                 },
                 actions = {
                     if (isLoaded) {
+                        if (vaultId.isNotEmpty()) {
+                            IconButton(onClick = ::togglePin) {
+                                Icon(
+                                    painterResource(if (isPinned) R.drawable.ic_pin_filled else R.drawable.ic_pin),
+                                    contentDescription = if (isPinned) "Unpin note" else "Pin note",
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             renameProblem = null
                             renameInput = TextFieldValue(title, selection = TextRange(0, title.length))

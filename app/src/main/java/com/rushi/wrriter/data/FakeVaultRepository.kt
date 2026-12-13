@@ -5,6 +5,7 @@ import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.Place
 import com.rushi.wrriter.domain.NoteSearch
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
@@ -45,6 +46,24 @@ class FakeVaultRepository : VaultRepository {
     override fun startVaultId(): String? = vaults.value.firstOrNull()?.id
 
     override fun rememberVault(vaultId: String) = Unit
+
+    private val places = mutableMapOf<String, Place>()
+
+    override fun lastPlace(vaultId: String): Place = places[vaultId] ?: Place()
+
+    override fun rememberPlace(vaultId: String, place: Place) {
+        places[vaultId] = place
+    }
+
+    override suspend fun placeStillThere(place: Place): Place = place
+
+    override suspend fun isPinned(vaultId: String, noteId: String): Boolean =
+        notes.value.any { it.id == noteId && it.pinned }
+
+    override suspend fun setPinned(vaultId: String, noteId: String, pinned: Boolean): Boolean {
+        notes.update { all -> all.map { if (it.id == noteId) it.copy(pinned = pinned) else it } }
+        return true
+    }
 
     override suspend fun ensureVaultMarker(vaultId: String): String = vaultId
 

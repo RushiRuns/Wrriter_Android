@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon before Android 8. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path
+        android:fillColor="#FFFBF5EC"
+        android:pathData="M27,4h46a23,23 0 0 1 23,23v46a23,23 0 0 1 -23,23h-46a23,23 0 0 1 -23,-23v-46a23,23 0 0 1 23,-23z" />
+    <path android:pathData="M38,23.3h24a3.2,3.2 0 0 1 0,6.4h-24a3.2,3.2 0 0 1 0,-6.4zM29,32.7h42a3.2,3.2 0 0 1 0,6.4h-42a3.2,3.2 0 0 1 0,-6.4zM25.6,42.1h48.8a3.2,3.2 0 0 1 0,6.4h-48.8a3.2,3.2 0 0 1 0,-6.4zM25.6,51.5h48.8a3.2,3.2 0 0 1 0,6.4h-48.8a3.2,3.2 0 0 1 0,-6.4zM29,60.9h42a3.2,3.2 0 0 1 0,6.4h-42a3.2,3.2 0 0 1 0,-6.4zM38,70.3h12.2a3.2,3.2 0 0 1 0,6.4h-12.2a3.2,3.2 0 0 1 0,-6.4z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="50"
+                android:startY="22"
+                android:endX="50"
+                android:endY="78">
+                <item android:offset="0" android:color="#FFFFB020" />
+                <item android:offset="0.55" android:color="#FFF7604F" />
+                <item android:offset="1" android:color="#FFD93A7C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FF2A1B3D"
+        android:pathData="M58.4,73.5a3.4,3.4 0 1 0 6.8,0a3.4,3.4 0 1 0 -6.8,0z" />
+</vector>

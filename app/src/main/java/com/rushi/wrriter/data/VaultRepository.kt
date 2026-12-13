@@ -5,6 +5,7 @@ import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.FolderContents
 import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Note
+import com.rushi.wrriter.domain.Place
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.Vault
@@ -24,6 +25,22 @@ interface VaultRepository {
 
     /** Records [vaultId] as the one used last. */
     fun rememberVault(vaultId: String)
+
+    /** Where [vaultId] was left. */
+    fun lastPlace(vaultId: String): Place
+
+    fun rememberPlace(vaultId: String, place: Place)
+
+    /** [place] without a folder or note that has since been deleted, moved or
+     *  renamed elsewhere. */
+    suspend fun placeStillThere(place: Place): Place
+
+    /** Whether the note is pinned, as `.wrriter/pins.json` has it. */
+    suspend fun isPinned(vaultId: String, noteId: String): Boolean
+
+    /** Pins or unpins a note, for this and every other device with the vault.
+     *  Returns false if that couldn't be saved. */
+    suspend fun setPinned(vaultId: String, noteId: String, pinned: Boolean): Boolean
 
     /** The id in the vault's `.wrriter/vault.json`, which is made first if there
      *  is none. Null if there is none to be had: the vault can't be written, or

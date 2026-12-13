@@ -1,6 +1,7 @@
 package com.rushi.wrriter.data
 
 import android.content.Context
+import com.rushi.wrriter.domain.Place
 import com.rushi.wrriter.domain.Vault
 
 /**
@@ -25,6 +26,18 @@ class VaultStore(context: Context) {
         prefs.edit().putString(KEY_LAST_VAULT, id).apply()
     }
 
+    fun loadPlace(vaultId: String) = Place(
+        folderId = prefs.getString(folderKey(vaultId), null),
+        noteId = prefs.getString(noteKey(vaultId), null),
+    )
+
+    fun savePlace(vaultId: String, place: Place) {
+        prefs.edit()
+            .putString(folderKey(vaultId), place.folderId)
+            .putString(noteKey(vaultId), place.noteId)
+            .apply()
+    }
+
     fun saveVault(vault: Vault) {
         val ids = prefs.getStringSet(KEY_VAULT_IDS, emptySet()).orEmpty().toMutableSet()
         ids.add(vault.id)
@@ -37,6 +50,8 @@ class VaultStore(context: Context) {
 
     private fun nameKey(id: String) = "vault_name_$id"
     private fun uriKey(id: String) = "vault_uri_$id"
+    private fun folderKey(id: String) = "vault_folder_$id"
+    private fun noteKey(id: String) = "vault_note_$id"
 
     private companion object {
         const val PREFS_NAME = "wrriter_vaults"

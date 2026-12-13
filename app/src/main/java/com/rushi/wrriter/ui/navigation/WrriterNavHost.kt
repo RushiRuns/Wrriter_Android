@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
@@ -14,6 +15,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.rushi.wrriter.data.VaultRepository
+import com.rushi.wrriter.domain.Place
+import kotlinx.coroutines.launch
 import com.rushi.wrriter.ui.editor.EditorScreen
 import com.rushi.wrriter.ui.notelist.NoteListScreen
 import com.rushi.wrriter.ui.vault.VaultListScreen
@@ -26,11 +29,24 @@ fun WrriterNavHost(
     // Which folders are open in the sidebar, kept while moving between screens.
     var expandedFolders by rememberSaveable { mutableStateOf(emptyList<String>()) }
 
+    val scope = rememberCoroutineScope()
+
     /** Shows [vaultId]'s notes with nothing behind them. */
     fun openVault(vaultId: String) {
         navController.navigate(WrriterDestination.NoteList(vaultId).route) {
             popUpTo(navController.graph.id) { inclusive = true }
         }
+    }
+
+    /** Opens [vaultId] in the folder and note it was left in, as the desktop
+     *  does, with the screens Back would go through behind them. */
+    suspend fun resumeVault(vaultId: String) {
+        val place = repository.placeStillThere(repository.lastPlace(vaultId))
+        // Nothing below suspends, so the screens in between are never shown and
+        // don't record themselves as the place.
+        openVault(vaultId)
+        place.folderId?.let { navController.navigate(WrriterDestination.NoteList(vaultId, it).route) }
+        place.noteId?.let { navController.navigate(WrriterDestination.Editor(it, vaultId).route) }
     }
 
     NavHost(navController = navController, startDestination = WrriterDestination.VaultList.route) {
@@ -39,7 +55,7 @@ fun WrriterNavHost(
             // vaults only shows before the first one has been added.
             val startVaultId = remember { repository.startVaultId() }
             if (startVaultId != null) {
-                LaunchedEffect(Unit) { openVault(startVaultId) }
+                LaunchedEffect(Unit) { resumeVault(startVaultId) }
             } else {
                 VaultListScreen(repository = repository, onOpenVault = { openVault(it.id) })
             }
@@ -65,6 +81,10 @@ fun WrriterNavHost(
                 repository.rememberVault(vaultId)
                 repository.ensureVaultMarker(vaultId)
             }
+            // Being on a list means no note is open.
+            LaunchedEffect(vaultId, folderId) {
+                repository.rememberPlace(vaultId, Place(folderId = folderId))
+            }
 
             NoteListScreen(
                 vaultId = vaultId,
@@ -80,7 +100,7 @@ fun WrriterNavHost(
                 onOpenNote = { note ->
                     navController.navigate(WrriterDestination.Editor(note.id, vaultId).route)
                 },
-                onSwitchVault = { openVault(it) },
+                onSwitchVault = { id -> scope.launch { resumeVault(id) } },
             )
         }
 
@@ -99,6 +119,12 @@ fun WrriterNavHost(
             val vaultId = backStackEntry.arguments
                 ?.getString(WrriterDestination.Editor.ARG_VAULT_ID)
                 .orEmpty()
+
+            LaunchedEffect(noteId) {
+                if (vaultId.isNotEmpty()) {
+                    repository.rememberPlace(vaultId, repository.lastPlace(vaultId).copy(noteId = noteId))
+                }
+            }
 
             EditorScreen(
                 noteId = noteId,

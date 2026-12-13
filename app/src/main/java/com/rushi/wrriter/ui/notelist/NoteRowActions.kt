@@ -61,6 +61,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NoteRowContainer(
     onClick: () -> Unit,
+    pinned: Boolean,
+    onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
@@ -75,7 +77,7 @@ fun NoteRowContainer(
                 .background(if (menuOpen) WrriterTheme.colors.pick else Color.Transparent)
                 .combinedClickable(
                     onClick = onClick,
-                    onLongClickLabel = "Rename, move or delete",
+                    onLongClickLabel = "Pin, rename, move or delete",
                     onLongClick = { menuOpen = true },
                 )
                 .padding(horizontal = WrriterTheme.spacing.s4, vertical = WrriterTheme.spacing.s3),
@@ -90,6 +92,10 @@ fun NoteRowContainer(
             containerColor = WrriterTheme.colors.popover,
             border = BorderStroke(1.dp, WrriterTheme.colors.line),
         ) {
+            NoteMenuItem(if (pinned) "Unpin note" else "Pin note", R.drawable.ic_pin, WrriterTheme.colors.tx) {
+                menuOpen = false
+                onTogglePin()
+            }
             NoteMenuItem("Rename", R.drawable.ic_pencil, WrriterTheme.colors.tx) { menuOpen = false; onRename() }
             NoteMenuItem("Move", R.drawable.ic_folder_move, WrriterTheme.colors.tx) { menuOpen = false; onMove() }
             NoteMenuItem("Delete", R.drawable.ic_trash, WrriterTheme.colors.danger) { menuOpen = false; onDelete() }

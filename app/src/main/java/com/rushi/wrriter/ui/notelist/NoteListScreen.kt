@@ -1,13 +1,17 @@
 package com.rushi.wrriter.ui.notelist
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -34,10 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,6 +120,17 @@ fun NoteListScreen(
         settledQuery = ""
     }
     BackHandler(enabled = isSearching) { closeSearch() }
+
+    val context = LocalContext.current
+    fun togglePin(note: Note) {
+        scope.launch {
+            if (!repository.setPinned(vaultId, note.id, !note.pinned)) {
+                val problem = if (note.pinned) "Couldn't unpin this note." else "Couldn't pin this note."
+                Toast.makeText(context, problem, Toast.LENGTH_SHORT).show()
+            }
+            reload++
+        }
+    }
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
     var tree by remember(vaultId) { mutableStateOf<FolderNode?>(null) }
@@ -233,6 +250,7 @@ fun NoteListScreen(
                 query = settledQuery,
                 results = results,
                 onOpenNote = onOpenNote,
+                onTogglePin = ::togglePin,
                 onRenameNote = { renaming = it },
                 onMoveNote = { moving = it },
                 onDeleteNote = { deleting = it },
@@ -260,7 +278,25 @@ fun NoteListScreen(
                 modifier = Modifier.padding(padding).padding(WrriterTheme.spacing.s5),
             )
         }
+        val (pinned, others) = notes.partition { it.pinned }
+        val listState = rememberLazyListState()
+        // A pin adds rows above the ones on screen; at the top, stay at the top
+        // so they can be seen.
+        LaunchedEffect(pinned.map { it.id }) {
+            if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+        }
+        val row: @Composable (Note) -> Unit = { note ->
+            NoteRow(
+                note = note,
+                onClick = { onOpenNote(note) },
+                onTogglePin = { togglePin(note) },
+                onRename = { renaming = note },
+                onMove = { moving = note },
+                onDelete = { deleting = note },
+            )
+        }
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
@@ -269,15 +305,13 @@ fun NoteListScreen(
             // Room to scroll the last note out from under the new note button.
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
-            items(notes, key = { it.id }) { note ->
-                NoteRow(
-                    note = note,
-                    onClick = { onOpenNote(note) },
-                    onRename = { renaming = note },
-                    onMove = { moving = note },
-                    onDelete = { deleting = note },
-                )
+            // The desktop's two groups, named only when something is pinned.
+            if (pinned.isNotEmpty()) {
+                item(key = "pinned-label") { SectionLabel("Pinned") }
+                items(pinned, key = { it.id }) { row(it) }
+                if (others.isNotEmpty()) item(key = "notes-label") { SectionLabel("Notes") }
             }
+            items(others, key = { it.id }) { row(it) }
         }
     }
     }
@@ -326,17 +360,44 @@ fun NoteListScreen(
 private const val SEARCH_DELAY_MS = 300L
 
 @Composable
-private fun NoteRow(note: Note, onClick: () -> Unit, onRename: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
+private fun NoteRow(
+    note: Note,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val date = remember(note.updatedAt) { NoteListText.date(note.updatedAt, Instant.now(), ZoneId.systemDefault()) }
-    NoteRowContainer(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) { selected ->
+    NoteRowContainer(
+        onClick = onClick,
+        pinned = note.pinned,
+        onTogglePin = onTogglePin,
+        onRename = onRename,
+        onMove = onMove,
+        onDelete = onDelete,
+    ) { selected ->
         val colors = WrriterTheme.colors
-        Text(
-            note.title,
-            style = WrriterTheme.textStyles.ui.copy(fontWeight = FontWeight.SemiBold),
-            color = if (selected) colors.onPick else colors.tx,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s2),
+        ) {
+            if (note.pinned) {
+                Icon(
+                    painterResource(R.drawable.ic_pin),
+                    contentDescription = "Pinned",
+                    tint = if (selected) colors.onPick else colors.tx3,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                note.title,
+                style = WrriterTheme.textStyles.ui.copy(fontWeight = FontWeight.SemiBold),
+                color = if (selected) colors.onPick else colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(date, style = WrriterTheme.textStyles.small, color = if (selected) colors.onPick2 else colors.tx3)
         Text(
             note.preview,

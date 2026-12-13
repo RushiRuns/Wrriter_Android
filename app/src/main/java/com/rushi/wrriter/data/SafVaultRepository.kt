@@ -18,6 +18,8 @@ import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
 import com.rushi.wrriter.domain.OutsideChange
+import com.rushi.wrriter.domain.Pins
+import com.rushi.wrriter.domain.Place
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.WikiLinks
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -85,6 +88,88 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }
 
     override fun rememberVault(vaultId: String) = store.saveLastVaultId(vaultId)
+
+    override fun lastPlace(vaultId: String): Place = store.loadPlace(vaultId)
+
+    override fun rememberPlace(vaultId: String, place: Place) = store.savePlace(vaultId, place)
+
+    override suspend fun placeStillThere(place: Place): Place = withContext(Dispatchers.IO) {
+        fun at(id: String) = runCatching {
+            DocumentFile.fromSingleUri(context, Uri.parse(id))?.takeIf { it.exists() }
+        }.getOrNull()
+        Place(
+            folderId = place.folderId?.takeIf { at(it)?.isDirectory == true },
+            noteId = place.noteId?.takeIf { at(it)?.isFile == true },
+        )
+    }
+
+    override suspend fun isPinned(vaultId: String, noteId: String): Boolean = withContext(Dispatchers.IO) {
+        val path = pinPath(noteId) ?: return@withContext false
+        path in readPins(vaultId).orEmpty()
+    }
+
+    override suspend fun setPinned(vaultId: String, noteId: String, pinned: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val path = pinPath(noteId) ?: return@withContext false
+            changePins(vaultId) { Pins.with(it, path, pinned) }
+        }
+
+    /** The note's path below its vault's top folder, which is what pins go by.
+     *  Null where storage ids aren't paths. */
+    private fun pinPath(noteId: String): String? = runCatching {
+        val uri = Uri.parse(noteId)
+        Pins.pathIn(DocumentsContract.getTreeDocumentId(uri), DocumentsContract.getDocumentId(uri))
+    }.getOrNull()
+
+    /** The vault's `.wrriter` folder, or null if it has none yet. */
+    private fun dataFolder(vaultId: String): Child? {
+        val top = folderChildrenUri(vaultId, null) ?: return null
+        return runCatching {
+            children(top).firstOrNull { it.isFolder && it.name.equals(VaultMarker.FOLDER, ignoreCase = true) }
+        }.getOrNull()
+    }
+
+    private fun childrenOf(folder: Child): Uri =
+        DocumentsContract.buildChildDocumentsUriUsingTree(folder.uri, DocumentsContract.getDocumentId(folder.uri))
+
+    /** The pinned paths, or null if the file is there but can't be made out. */
+    private fun readPins(vaultId: String): List<String>? = runCatching {
+        val folder = dataFolder(vaultId) ?: return emptyList()
+        val file = children(childrenOf(folder)).firstOrNull { it.name.equals(Pins.FILE, ignoreCase = true) }
+            ?: return emptyList()
+        readBytes(file.uri)?.let { Pins.parse(it.toString(Charsets.UTF_8)) }
+    }.getOrNull()
+
+    /** Reads, changes and writes back the pins, one change at a time. A file that
+     *  can't be read is left as it is. */
+    private fun changePins(vaultId: String, change: (List<String>) -> List<String>): Boolean = synchronized(pinsLock) {
+        runCatching {
+            val before = readPins(vaultId) ?: return false
+            val after = change(before)
+            if (after == before) return true
+            val root = openFolder(vaultId, null) ?: return false
+            val folder = root.child(VaultMarker.FOLDER) ?: root.createDirectory(VaultMarker.FOLDER) ?: return false
+            val file = folder.child(Pins.FILE) ?: folder.createFile("application/json", Pins.FILE) ?: return false
+            writeBytes(file.uri, Pins.content(after).toByteArray(Charsets.UTF_8))
+        }.getOrDefault(false)
+    }
+
+    /** Takes a note's pin along to [newId], or drops it if the note was deleted. */
+    private fun movePin(oldId: String, newId: String?) {
+        val vault = vaultOf(Uri.parse(oldId)) ?: return
+        val from = pinPath(oldId) ?: return
+        val to = newId?.let { pinPath(it) ?: return }
+        changePins(vault.id) { Pins.moved(it, from, to) }
+    }
+
+    /** The vault the document at [uri] was opened through. */
+    private fun vaultOf(uri: Uri): Vault? = runCatching {
+        val tree = DocumentsContract.getTreeDocumentId(uri)
+        vaults.value.find {
+            val vault = Uri.parse(it.uri)
+            vault.authority == uri.authority && DocumentsContract.getTreeDocumentId(vault) == tree
+        }
+    }.getOrNull()
 
     override suspend fun ensureVaultMarker(vaultId: String): String? = withContext(Dispatchers.IO) {
         val vault = vaults.value.find { it.id == vaultId } ?: return@withContext null
@@ -214,6 +299,16 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     /** Changes to what [observeFolder] lists: for "Notes", in any folder. */
     private fun watched(vaultId: String, folderId: String?): Flow<Unit> {
+        // A pin made on another device arrives as a change to a file in here.
+        val pins = flow {
+            val folder = dataFolder(vaultId) ?: return@flow
+            // Its first emission says only that the watching has begun.
+            emitAll(changesIn(childrenOf(folder)).drop(1))
+        }
+        return merge(watchedNotes(vaultId, folderId), pins).conflate()
+    }
+
+    private fun watchedNotes(vaultId: String, folderId: String?): Flow<Unit> {
         val top = folderChildrenUri(vaultId, folderId)
         if (folderId != null || top == null) return changesIn(top)
         return flow {
@@ -435,6 +530,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         if (result is RenameResult.Renamed && oldName != null && oldName != "$newTitle.md") {
             // Carried through even if the screen is left meanwhile.
             withContext(NonCancellable + Dispatchers.IO) {
+                movePin(noteId, result.note.id)
                 runCatching { updateLinks(result.note.id, titleOf(oldName), newTitle) }
             }
         }
@@ -443,12 +539,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     /** Points the links in the other notes of the vault at the new name. */
     private suspend fun updateLinks(renamedId: String, oldName: String, newName: String) {
-        val renamed = Uri.parse(renamedId)
-        val tree = DocumentsContract.getTreeDocumentId(renamed)
-        val vault = vaults.value.find {
-            val uri = Uri.parse(it.uri)
-            uri.authority == renamed.authority && DocumentsContract.getTreeDocumentId(uri) == tree
-        } ?: return
+        val vault = vaultOf(Uri.parse(renamedId)) ?: return
         val notes = linkedNotes(vault.id)
         val folder = notes.find { it.id == renamedId }?.path.orEmpty().replace(" / ", "/")
         val shared = notes.any { it.id != renamedId && titleOf(it.name).equals(oldName, ignoreCase = true) }
@@ -499,6 +590,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // Walks every folder, reading each note once, and shows what it has
         // found after each match. Results are ranked as they grow: notes whose
         // name has every word first, then the most recently changed.
+        val pins = readPins(vaultId).orEmpty().toSet()
         val hits = mutableListOf<SearchHit>()
         fun ranked() = hits.sortedWith(compareByDescending<SearchHit> { it.inTitle }.thenByDescending { it.note.updatedAt })
         val folders = ArrayDeque<Pair<DocumentFile, String>>()
@@ -518,7 +610,10 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
                 // A huge file is matched by name only rather than read whole.
                 val content = if (file.length() > MAX_SEARCHED_FILE_BYTES) "" else readForSearch(file.uri)
                 val match = NoteSearch.match(name.removeSuffix(".md"), content, words) ?: continue
-                val note = toNote(file, vaultId, withPreview = false).copy(preview = match.snippet)
+                val note = toNote(file, vaultId, withPreview = false).copy(
+                    preview = match.snippet,
+                    pinned = pinPath(file.uri.toString()) in pins,
+                )
                 hits += SearchHit(note, folderPath = path, snippet = match.snippet, inTitle = match.inTitle)
                 if (hits.size >= NoteSearch.MAX_RESULTS) {
                     emit(SearchResults(ranked(), finished = true, limited = true))
@@ -562,6 +657,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             if (moved == null || !moved.exists()) return@withContext MoveResult.Failed
 
             decodedCache.remove(noteId)?.let { decodedCache[newUri.toString()] = it }
+            movePin(noteId, newUri.toString())
             MoveResult.Moved(toNote(moved, vaultId, withPreview = false))
         }
     }
@@ -700,6 +796,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             val file = DocumentFile.fromSingleUri(context, Uri.parse(noteId))
             val deleted = file != null && file.exists() && runCatching { file.delete() }.getOrDefault(false)
             if (deleted) {
+                movePin(noteId, null)
                 decodedCache.remove(noteId)
                 journal.remove(noteId)
             }
@@ -808,9 +905,16 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             .sortedBy { it.name.lowercase() }
         // "Notes" holds every note in the vault, as on the desktop.
         val inside = if (folderId == null) listed + below(listed) else listed
+        val pins = readPins(vaultId).orEmpty().toSet()
+        val pinned = if (pins.isEmpty()) {
+            emptySet()
+        } else {
+            inside.map { it.uri.toString() }.filter { pinPath(it) in pins }.toSet()
+        }
+        // Pinned notes first, as on the desktop; newest first within each part.
         val files = inside
             .filter { !it.isFolder && it.name.endsWith(".md") }
-            .sortedByDescending { it.modified }
+            .sortedWith(compareByDescending<Child> { it.uri.toString() in pinned }.thenByDescending { it.modified })
 
         fun known(file: Child) = previewCache[file.uri.toString()]
         suspend fun emitNow() {
@@ -822,6 +926,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
                     // An old preview is better than none until the new one is in.
                     preview = known(file)?.text.orEmpty(),
                     updatedAt = Instant.ofEpochMilli(file.modified),
+                    pinned = file.uri.toString() in pinned,
                 )
             }
             val contents = FolderContents(name = name, folders = folders, notes = notes)
@@ -874,6 +979,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // and its read must not catch the old one's last save half-written.
         val fileLock = Mutex()
         val markerLock = Any()
+        val pinsLock = Any()
 
         // Kept while the app runs, so going back to a folder shows it at once.
         val folderCache = ConcurrentHashMap<String, FolderContents>()

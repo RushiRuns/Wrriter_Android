@@ -27,6 +27,7 @@ fun SearchResultsList(
     query: String,
     results: SearchResults?,
     onOpenNote: (Note) -> Unit,
+    onTogglePin: (Note) -> Unit,
     onRenameNote: (Note) -> Unit,
     onMoveNote: (Note) -> Unit,
     onDeleteNote: (Note) -> Unit,
@@ -53,6 +54,7 @@ fun SearchResultsList(
                 hit = hit,
                 words = words,
                 onClick = { onOpenNote(hit.note) },
+                onTogglePin = { onTogglePin(hit.note) },
                 onRename = { onRenameNote(hit.note) },
                 onMove = { onMoveNote(hit.note) },
                 onDelete = { onDeleteNote(hit.note) },
@@ -91,11 +93,19 @@ private fun SearchRow(
     hit: SearchHit,
     words: List<String>,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    NoteRowContainer(onClick = onClick, onRename = onRename, onMove = onMove, onDelete = onDelete) { selected ->
+    NoteRowContainer(
+        onClick = onClick,
+        pinned = hit.note.pinned,
+        onTogglePin = onTogglePin,
+        onRename = onRename,
+        onMove = onMove,
+        onDelete = onDelete,
+    ) { selected ->
         val colors = WrriterTheme.colors
         Text(
             highlighted(hit.note.title, words),
