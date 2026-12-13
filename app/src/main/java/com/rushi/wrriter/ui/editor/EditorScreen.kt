@@ -101,6 +101,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import com.rushi.wrriter.domain.InlineTags
+import com.rushi.wrriter.domain.NoteTags
+import com.rushi.wrriter.ui.tags.NoteTagRow
+import com.rushi.wrriter.ui.tags.TagActionsDialog
+import com.rushi.wrriter.ui.tags.TagSheet
+import com.rushi.wrriter.ui.tags.tagRowPlace
 
 private const val AUTOSAVE_DEBOUNCE_MS = 600L
 
@@ -123,7 +137,7 @@ private fun selectedLines(text: String, selection: TextRange): IntRange {
  * flushed immediately when the user goes back or the app is backgrounded, so
  * neither drops the last few hundred milliseconds of typing.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditorScreen(
     noteId: String,
@@ -135,6 +149,8 @@ fun EditorScreen(
     onOpenNote: (noteId: String) -> Unit,
     /** Called with the note's new id after a rename; the screen is then reopened on it. */
     onRenamed: (newNoteId: String) -> Unit,
+    /** Shows the list of the notes with a tag. */
+    onShowTag: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var title by remember { mutableStateOf("") }
@@ -161,6 +177,12 @@ fun EditorScreen(
     var linkedFrom by remember { mutableStateOf<List<SearchHit>?>(null) }
     // The name of the copy made when the note turned out to have changed elsewhere.
     var outsideCopy by rememberSaveable { mutableStateOf<String?>(null) }
+    // Tags: what was typed last time round, the "+" panel and a tag held.
+    var typedTags by remember { mutableStateOf(emptyList<String>()) }
+    var isChoosingTags by remember { mutableStateOf(false) }
+    var allTags by remember { mutableStateOf(emptyList<String>()) }
+    var heldTag by remember { mutableStateOf<String?>(null) }
+    var heldCount by remember { mutableStateOf<Int?>(null) }
     val saveMutex = remember { Mutex() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -207,7 +229,7 @@ fun EditorScreen(
         }
     }
 
-    LaunchedEffect(field.text, isLoaded) {
+    LaunchedEffect(field.text, header, isLoaded) {
         if (!isLoaded || (fullText() == lastSaved && !saveFailed)) return@LaunchedEffect
         delay(AUTOSAVE_DEBOUNCE_MS)
         saveIfChanged()
@@ -259,6 +281,53 @@ fun EditorScreen(
                 askToLeave = true
             }
         }
+    }
+
+    // Puts a tag on the note or takes it off. A typed one keeps its word.
+    fun toggleTag(tag: String, on: Boolean) {
+        val listed = NoteTags.listed(header)
+        val has = listed.any { InlineTags.same(it, tag) } ||
+            InlineTags.find(field.text).any { InlineTags.same(it.tag, tag) }
+        if (on == has) return
+        val next = if (on) listed + tag else listed.filterNot { InlineTags.same(it, tag) }
+        val changedHeader = if (next == listed) header else NoteTags.withListed(header, next)
+        if (changedHeader == null) {
+            Toast.makeText(context, "Fix the properties at the top of this note first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        header = changedHeader
+        if (!on) {
+            val body = InlineTags.rewrite(field.text) { if (InlineTags.same(it, tag)) null else it }
+            if (body != field.text) {
+                field = TextFieldValue(body, TextRange(field.selection.start.coerceAtMost(body.length)))
+            }
+        }
+    }
+
+    // Renames or deletes a tag in every note, this one included.
+    fun changeEverywhere(change: suspend () -> Boolean) {
+        heldTag = null
+        scope.launch {
+            if (!saveBeforeLeaving()) return@launch
+            if (!change()) {
+                Toast.makeText(context, "Some notes couldn't be changed.", Toast.LENGTH_LONG).show()
+            }
+            typedTags = emptyList()
+            reloadIfUnchanged()
+        }
+    }
+
+    LaunchedEffect(isChoosingTags) {
+        if (isChoosingTags && vaultId.isNotEmpty()) {
+            saveIfChanged()
+            allTags = InlineTags.unique(repository.noteTags(vaultId).values.flatten())
+        }
+    }
+    LaunchedEffect(heldTag) {
+        val tag = heldTag ?: return@LaunchedEffect
+        heldCount = null
+        saveIfChanged()
+        heldCount = repository.noteTags(vaultId).values.count { tags -> tags.any { InlineTags.isUnder(it, tag) } }
     }
 
     // Saves first so the text is on disk under the old name, then renames. A
@@ -452,7 +521,24 @@ fun EditorScreen(
         val colors = WrriterTheme.colors
         val textStyle = WrriterTheme.textStyles.read.copy(color = colors.tx)
         var isFocused by remember { mutableStateOf(false) }
-        val styles = remember(field.text) { MarkdownHighlighter.highlight(field.text) }
+        val typed = remember(field.text) { InlineTags.find(field.text) }
+        val styles = remember(field.text, typed) {
+            MarkdownHighlighter.highlight(field.text) +
+                typed.map { MarkdownSpan(it.start, it.end, MarkdownStyle.TAG, it.tag) }
+        }
+        // The word under the cursor is not a tag until it is finished, unless it
+        // was one already.
+        val isTyping = isFocused && WindowInsets.isImeVisible && field.selection.collapsed
+        val caret = if (isTyping) field.selection.start else null
+        val finished = InlineTags.unique(
+            typed.filter { found ->
+                caret == null || caret <= found.start || caret > found.end ||
+                    typedTags.any { InlineTags.same(it, found.tag) }
+            }.map { it.tag },
+        )
+        SideEffect { if (finished != typedTags) typedTags = finished }
+        val listedTags = remember(header) { NoteTags.listed(header) }
+        val tags = InlineTags.unique(listedTags + finished)
         val found = remember(field.text) { Blocks.find(field.text) }
         val codeBlocks = remember(field.text) { Blocks.code(field.text) }
         // The lines being typed on, which keep their formatting characters.
@@ -462,7 +548,15 @@ fun EditorScreen(
             found.filter { revealed == null || revealed.last < it.start || revealed.first > it.end }
         }
         val spans = remember(styles, blocks) { styles.outside(blocks) }
-        val shown = remember(spans, blocks) { shownText(spans, blocks) }
+        // The tag row goes under the title where the note starts with one, and
+        // otherwise above the text.
+        val tagPlace = if (tags.isEmpty()) {
+            null
+        } else {
+            tagRowPlace(field.text) { NoteListText.isTitleHeading(it, title) }
+        }
+        var tagRowHeight by remember { mutableIntStateOf(0) }
+        val shown = remember(spans, blocks, tagPlace) { shownText(spans, blocks, tagPlace) }
         // How tall each block came out when drawn, by the text it was drawn from.
         val blockHeights = remember { mutableStateMapOf<String, Int>() }
         fun blockKey(block: Block) = field.text.substring(block.start, block.end)
@@ -478,11 +572,27 @@ fun EditorScreen(
             }
             Collapsed(block, with(density) { (blockHeights[blockKey(block)] ?: guess).toSp() })
         }
-        val markdown = remember(colors, spans, revealed, collapsed) {
-            MarkdownTransformation(colors, spans, revealed, collapsed)
+        val tagSpace = tagPlace?.let { at ->
+            val height = if (tagRowHeight > 0) tagRowHeight else with(density) { 40.dp.roundToPx() }
+            TagRowSpace(at, with(density) { height.toSp() })
+        }
+        val markdown = remember(colors, spans, revealed, collapsed, tagSpace) {
+            MarkdownTransformation(colors, spans, revealed, collapsed, tagSpace)
+        }
+        val keyboard = LocalSoftwareKeyboardController.current
+        val tagRow: @Composable (Modifier) -> Unit = { place ->
+            NoteTagRow(
+                tags = tags,
+                onTap = { tag -> scope.launch { if (saveBeforeLeaving()) onShowTag(tag) } },
+                onHold = { heldTag = it },
+                onAdd = {
+                    keyboard?.hide()
+                    isChoosingTags = true
+                },
+                modifier = place,
+            )
         }
         val editorFocus = remember { FocusRequester() }
-        val keyboard = LocalSoftwareKeyboardController.current
 
         // No text field until the note is in: anything typed before then would
         // be thrown away by the load.
@@ -545,6 +655,7 @@ fun EditorScreen(
                             .fillMaxWidth()
                             .padding(bottom = WrriterTheme.spacing.s4),
                     )
+                    if (tags.isNotEmpty() && tagPlace == null) tagRow(Modifier)
                     val globe = painterResource(R.drawable.ic_globe)
                     val currentSpans by rememberUpdatedState(spans)
                     val currentShown by rememberUpdatedState(shown)
@@ -587,6 +698,19 @@ fun EditorScreen(
                                 ),
                         )
                         textLayout?.let { layout ->
+                            tagPlace?.let { place ->
+                                val at = shown.character(place) - 1
+                                // The layout can be a frame behind the text.
+                                if (at in 0 until layout.layoutInput.text.length) {
+                                    val top = layout.getLineTop(layout.getLineForOffset(at)).roundToInt()
+                                    tagRow(
+                                        Modifier
+                                            .offset { IntOffset(0, top) }
+                                            .wrapContentHeight(Alignment.Top, unbounded = true)
+                                            .onSizeChanged { tagRowHeight = it.height },
+                                    )
+                                }
+                            }
                             CopyButtons(layout, shown, codeBlocks)
                             BlocksOverText(
                                 layout = layout,
@@ -624,6 +748,26 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    if (isChoosingTags) {
+        TagSheet(
+            title = title,
+            allTags = allTags,
+            noteTags = InlineTags.unique(NoteTags.listed(header) + InlineTags.find(field.text).map { it.tag }),
+            onToggle = ::toggleTag,
+            onDismiss = { isChoosingTags = false },
+        )
+    }
+
+    heldTag?.let { tag ->
+        TagActionsDialog(
+            tag = tag,
+            count = heldCount,
+            onRename = { to -> changeEverywhere { repository.renameTag(vaultId, tag, to) } },
+            onDelete = { changeEverywhere { repository.deleteTag(vaultId, tag) } },
+            onDismiss = { heldTag = null },
+        )
     }
 
     renameInput?.let { input ->

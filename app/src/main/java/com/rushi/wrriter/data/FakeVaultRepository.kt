@@ -7,6 +7,7 @@ import com.rushi.wrriter.domain.Folder
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.Place
 import com.rushi.wrriter.domain.NoteSearch
+import com.rushi.wrriter.domain.NoteTags
 import com.rushi.wrriter.domain.SearchHit
 import com.rushi.wrriter.domain.SearchResults
 import com.rushi.wrriter.domain.WikiLinks
@@ -136,6 +137,21 @@ class FakeVaultRepository : VaultRepository {
             val line = WikiLinks.firstLinkTo(contents[note.id].orEmpty(), title) ?: return@mapNotNull null
             SearchHit(note.copy(preview = line), folderPath = "", snippet = line, inTitle = false)
         }
+
+    override suspend fun noteTags(vaultId: String): Map<String, List<String>> = notes.value
+        .filter { it.vaultId == vaultId }
+        .associate { it.id to NoteTags.of(contents[it.id].orEmpty()) }
+        .filterValues { it.isNotEmpty() }
+
+    override suspend fun renameTag(vaultId: String, from: String, to: String): Boolean {
+        contents.keys.toList().forEach { contents[it] = NoteTags.rename(contents.getValue(it), from, to) }
+        return true
+    }
+
+    override suspend fun deleteTag(vaultId: String, tag: String): Boolean {
+        contents.keys.toList().forEach { contents[it] = NoteTags.delete(contents.getValue(it), tag) }
+        return true
+    }
 
     override suspend fun deleteNote(noteId: String): Boolean {
         val existed = notes.value.any { it.id == noteId }

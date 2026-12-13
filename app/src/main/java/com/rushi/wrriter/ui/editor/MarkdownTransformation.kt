@@ -23,6 +23,7 @@ import com.rushi.wrriter.domain.markdown.MarkdownStyle
 import com.rushi.wrriter.domain.markdown.Replacement
 import com.rushi.wrriter.domain.markdown.ShownText
 import com.rushi.wrriter.ui.theme.WrriterColors
+import com.rushi.wrriter.ui.theme.tagColor
 
 /**
  * Styles Markdown in the editor as you type, to look like the desktop app. The
@@ -51,10 +52,17 @@ private fun linkStarts(spans: List<MarkdownSpan>): List<Int> = spans
 fun List<MarkdownSpan>.outside(blocks: List<Block>): List<MarkdownSpan> =
     if (blocks.isEmpty()) this else filter { span -> blocks.none { span.start >= it.start && span.start < it.end } }
 
+/** An empty line at [at] of the note, this tall, for the tag row to be drawn over. */
+data class TagRowSpace(val at: Int, val height: TextUnit)
+
 /** Where the shown text differs from the note's text. [spans] are those outside [blocks]. */
-fun shownText(spans: List<MarkdownSpan>, blocks: List<Block>): ShownText = ShownText(
-    (linkStarts(spans).map { Replacement(it, it, 1) } + blocks.map { Replacement(it.start, it.end, 1) })
-        .sortedBy { it.start },
+fun shownText(spans: List<MarkdownSpan>, blocks: List<Block>, tagRow: Int? = null): ShownText = ShownText(
+    // The tag row first, so it stays ahead of anything else at its place.
+    (
+        listOfNotNull(tagRow?.let { Replacement(it, it, 1, cursorAfter = true) }) +
+            linkStarts(spans).map { Replacement(it, it, 1) } +
+            blocks.map { Replacement(it.start, it.end, 1) }
+        ).sortedBy { it.start },
 )
 
 class MarkdownTransformation(
@@ -62,6 +70,7 @@ class MarkdownTransformation(
     private val spans: List<MarkdownSpan>,
     private val revealed: IntRange?,
     private val collapsed: List<Collapsed>,
+    private val tagRow: TagRowSpace? = null,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val source = text.text
@@ -86,8 +95,10 @@ class MarkdownTransformation(
 
         // A paragraph already ends its line, so the newline there would add an
         // empty one. An invisible character keeps every position where it was.
+        val row = tagRow?.takeIf { it.at in 1..source.length }
         val shown = StringBuilder(source)
-        paragraphs.forEach { (start, end, _) ->
+        val bounds = paragraphs.map { it.first to it.second } + listOfNotNull(row?.let { it.at to it.at })
+        bounds.forEach { (start, end) ->
             for (newline in intArrayOf(start - 1, end - 1)) {
                 if (newline >= 0 && newline + 1 < source.length && source[newline] == '\n') {
                     shown.setCharAt(newline, '\u200B')
@@ -95,7 +106,7 @@ class MarkdownTransformation(
             }
         }
 
-        val places = shownText(spans.filter { it.start < source.length }, blocks.map { it.block })
+        val places = shownText(spans.filter { it.start < source.length }, blocks.map { it.block }, row?.at)
         // From the end, so earlier places don't move.
         places.replacements.asReversed().forEach { r ->
             shown.replace(r.start, r.end, (if (r.start == r.end) ICON_SPACE else BLOCK_SPACE).toString())
@@ -103,9 +114,18 @@ class MarkdownTransformation(
 
         val styled = AnnotatedString.Builder(shown.toString())
         paragraphs.forEach { (start, end, style) ->
-            styled.addStyle(style, places.cursor(start), places.cursor(end))
+            // Up to its last character, so the tag row's line is not taken in.
+            styled.addStyle(style, places.cursor(start), places.character(end - 1) + 1)
         }
-        places.replacements.filter { it.start == it.end }.forEach { r ->
+        row?.let { space ->
+            val at = places.cursor(space.at) - 1
+            val style = ParagraphStyle(
+                lineHeight = space.height,
+                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+            )
+            styled.addStyle(style, at, at + 1)
+        }
+        places.replacements.filter { it.start == it.end && !it.cursorAfter }.forEach { r ->
             val at = places.character(r.start) - 1
             styled.addStyle(SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = 4.6f)), at, at + 1)
         }
@@ -153,6 +173,7 @@ class MarkdownTransformation(
         MarkdownStyle.CODE_LABEL -> SpanStyle(color = colors.tx3, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         MarkdownStyle.QUOTE -> SpanStyle(color = colors.tx2)
         MarkdownStyle.LIST_MARKER -> SpanStyle(color = colors.tx3, fontWeight = FontWeight.Bold)
+        MarkdownStyle.TAG -> SpanStyle(color = colors.tagColor(span.url.orEmpty()), fontWeight = FontWeight.SemiBold)
         MarkdownStyle.LINK -> SpanStyle(color = colors.tx, fontWeight = FontWeight.SemiBold)
         MarkdownStyle.WEB_LINK -> SpanStyle(color = colors.tx, fontWeight = FontWeight.Bold)
         MarkdownStyle.SYNTAX ->

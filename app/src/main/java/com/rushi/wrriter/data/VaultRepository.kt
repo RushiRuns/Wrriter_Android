@@ -136,6 +136,16 @@ interface VaultRepository {
      *  counting that note itself. At most [com.rushi.wrriter.domain.NoteSearch.MAX_RESULTS]. */
     suspend fun findLinksTo(vaultId: String, title: String): List<SearchHit>
 
+    /** The tags of every note in the vault that has any, by note id. */
+    suspend fun noteTags(vaultId: String): Map<String, List<String>>
+
+    /** Renames a tag, and those inside it, in every note. False if a note that
+     *  has it couldn't be changed. */
+    suspend fun renameTag(vaultId: String, from: String, to: String): Boolean
+
+    /** Takes a tag off every note. Words typed with it stay, without the "#". */
+    suspend fun deleteTag(vaultId: String, tag: String): Boolean
+
     /** Permanently deletes the note's file; there is no trash to restore it
      *  from. Returns false if it couldn't be deleted. */
     suspend fun deleteNote(noteId: String): Boolean

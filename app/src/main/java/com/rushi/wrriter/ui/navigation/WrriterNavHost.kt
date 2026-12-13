@@ -28,6 +28,8 @@ fun WrriterNavHost(
 ) {
     // Which folders are open in the sidebar, kept while moving between screens.
     var expandedFolders by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // The tag the list of all notes is showing, if it is showing one.
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
 
@@ -100,7 +102,12 @@ fun WrriterNavHost(
                 onOpenNote = { note ->
                     navController.navigate(WrriterDestination.Editor(note.id, vaultId).route)
                 },
-                onSwitchVault = { id -> scope.launch { resumeVault(id) } },
+                onSwitchVault = { id ->
+                    tagFilter = null
+                    scope.launch { resumeVault(id) }
+                },
+                tagFilter = tagFilter,
+                onFilter = { tagFilter = it },
             )
         }
 
@@ -131,6 +138,10 @@ fun WrriterNavHost(
                 vaultId = vaultId,
                 repository = repository,
                 onBack = { navController.popBackStack() },
+                onShowTag = { tag ->
+                    tagFilter = tag
+                    openVault(vaultId)
+                },
                 onOpenNote = { id ->
                     navController.navigate(WrriterDestination.Editor(id, vaultId).route)
                 },

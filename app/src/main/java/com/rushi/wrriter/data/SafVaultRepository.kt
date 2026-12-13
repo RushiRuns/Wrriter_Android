@@ -17,6 +17,8 @@ import com.rushi.wrriter.domain.FolderNode
 import com.rushi.wrriter.domain.Note
 import com.rushi.wrriter.domain.NoteListText
 import com.rushi.wrriter.domain.NoteSearch
+import com.rushi.wrriter.domain.NoteTags
+import com.rushi.wrriter.domain.InlineTags
 import com.rushi.wrriter.domain.OutsideChange
 import com.rushi.wrriter.domain.Pins
 import com.rushi.wrriter.domain.Place
@@ -405,6 +407,8 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
                 if (!writeBytes(uri, bytes)) return@withContext SaveResult.Failed
                 journal.remove(noteId)
                 decodedCache[noteId] = shape.copy(content = content)
+                // The time and size of the file may not show a small change.
+                linkCache.remove(noteId)
                 if (copyName == null) SaveResult.Saved else SaveResult.SavedKeepingCopy(copyName)
             }
         }
@@ -556,6 +560,40 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         }
     }
 
+    override suspend fun noteTags(vaultId: String): Map<String, List<String>> = withContext(Dispatchers.IO) {
+        linkedNotes(vaultId).filter { it.tags.isNotEmpty() }.associate { it.id to it.tags }
+    }
+
+    override suspend fun renameTag(vaultId: String, from: String, to: String): Boolean =
+        rewriteTagged(vaultId, from) { NoteTags.rename(it, from, to) }
+
+    override suspend fun deleteTag(vaultId: String, tag: String): Boolean =
+        rewriteTagged(vaultId, tag) { NoteTags.delete(it, tag) }
+
+    /** Changes every note that has [tag] or a tag inside it. Carried through even
+     *  if the screen is left meanwhile. */
+    private suspend fun rewriteTagged(vaultId: String, tag: String, change: (String) -> String): Boolean =
+        withContext(NonCancellable + Dispatchers.IO) {
+            var allChanged = true
+            for (note in linkedNotes(vaultId)) {
+                if (note.tags.none { InlineTags.isUnder(it, tag) }) continue
+                val bytes = readBytes(Uri.parse(note.id))
+                val decoded = bytes?.let(TextCodec::decode)
+                // Only a file that can be written back as it was, apart from the tags.
+                if (decoded == null ||
+                    !TextCodec.encode(decoded.content, decoded.hadBom, decoded.lineEnding).contentEquals(bytes)
+                ) {
+                    allChanged = false
+                    continue
+                }
+                val updated = change(decoded.content)
+                if (updated == decoded.content) continue
+                decodedCache[note.id] = decoded
+                if (saveNoteContent(note.id, updated, decoded.content) == SaveResult.Failed) allChanged = false
+            }
+            allChanged
+        }
+
     private suspend fun renameFile(noteId: String, newTitle: String): RenameResult = fileLock.withLock {
         withContext(Dispatchers.IO) {
             val uri = Uri.parse(noteId)
@@ -702,13 +740,14 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
             .take(NoteSearch.MAX_RESULTS)
     }
 
-    /** A note, the folders it is in ("A / B") and what it links to. */
+    /** A note, the folders it is in ("A / B"), what it links to and its tags. */
     private class LinkedNote(
         val id: String,
         val name: String,
         val path: String,
         val modified: Long,
         val links: NoteLinks,
+        val tags: List<String>,
     )
 
     /** Every note in the vault with its links. Only notes changed since they
@@ -749,8 +788,9 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
                             if (bytes == null) {
                                 linkCache.remove(id)
                             } else {
-                                val links = NoteLinks.of(TextCodec.decode(bytes).content)
-                                linkCache[id] = CachedLinks(file.modified, file.size, links)
+                                val content = TextCodec.decode(bytes).content
+                                linkCache[id] =
+                                    CachedLinks(file.modified, file.size, NoteLinks.of(content), NoteTags.of(content))
                             }
                         }
                     }.awaitAll()
@@ -760,7 +800,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
         return files.mapNotNull { (file, path) ->
             val id = file.uri.toString()
-            linkCache[id]?.let { LinkedNote(id, file.name, path, file.modified, it.links) }
+            linkCache[id]?.let { LinkedNote(id, file.name, path, file.modified, it.links, it.tags) }
         }
     }
 
@@ -836,7 +876,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     private data class CachedPreview(val modified: Long, val size: Long, val text: String)
 
-    private class CachedLinks(val modified: Long, val size: Long, val links: NoteLinks)
+    private class CachedLinks(val modified: Long, val size: Long, val links: NoteLinks, val tags: List<String>)
 
     // One query for the whole folder. Asking a DocumentFile for each name, type
     // and date is a query every time, which is slow with hundreds of notes.

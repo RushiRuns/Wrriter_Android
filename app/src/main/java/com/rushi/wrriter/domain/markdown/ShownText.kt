@@ -1,7 +1,8 @@
 package com.rushi.wrriter.domain.markdown
 
-/** From [start] until [end] of the note is shown as [length] characters instead. */
-data class Replacement(val start: Int, val end: Int, val length: Int)
+/** From [start] until [end] of the note is shown as [length] characters instead.
+ *  With [cursorAfter], added characters come before a cursor at [start]. */
+data class Replacement(val start: Int, val end: Int, val length: Int, val cursorAfter: Boolean = false)
 
 /**
  * Matches places in the note with places in the text on screen, which differs
@@ -27,7 +28,7 @@ class ShownText(val replacements: List<Replacement>) {
     fun cursor(offset: Int): Int {
         var shift = 0
         for (r in replacements) {
-            if (r.start >= offset) break
+            if (r.start > offset || (r.start == offset && !r.cursorAfter)) break
             if (offset < r.end) return r.start + shift
             shift += r.length - (r.end - r.start)
         }

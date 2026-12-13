@@ -25,6 +25,9 @@ enum class MarkdownStyle {
     CODE,
     LIST_MARKER,
 
+    /** A typed `#tag`; its span's url is the tag. */
+    TAG,
+
     /** A `[[link]]` to another note. */
     LINK,
 

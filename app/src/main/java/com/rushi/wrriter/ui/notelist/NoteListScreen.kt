@@ -67,6 +67,10 @@ import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.Column
+import com.rushi.wrriter.domain.InlineTags
+import com.rushi.wrriter.ui.tags.TagActionsDialog
+import com.rushi.wrriter.ui.tags.TagStrip
 
 /** Replaces the desktop's note-list pane with a full screen showing one folder:
  *  its subfolders, then its notes. Opening either pushes a new screen onto the
@@ -83,6 +87,9 @@ fun NoteListScreen(
     onOpenFolder: (folderId: String?) -> Unit,
     onOpenNote: (Note) -> Unit,
     onSwitchVault: (vaultId: String) -> Unit,
+    /** The tag whose notes are shown, or null for all of them. */
+    tagFilter: String? = null,
+    onFilter: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Bumped after a rename or delete here, so the list and any search re-read the disk.
@@ -128,6 +135,29 @@ fun NoteListScreen(
                 val problem = if (note.pinned) "Couldn't unpin this note." else "Couldn't pin this note."
                 Toast.makeText(context, problem, Toast.LENGTH_SHORT).show()
             }
+            reload++
+        }
+    }
+
+    // Tags are offered on the list of all notes, not inside a folder.
+    var noteTags by remember(vaultId) { mutableStateOf<Map<String, List<String>>?>(null) }
+    var heldTag by remember { mutableStateOf<String?>(null) }
+    if (folderId == null) {
+        LaunchedEffect(vaultId, reload, contents) { noteTags = repository.noteTags(vaultId) }
+    }
+    val allTags = remember(noteTags) {
+        InlineTags.unique(noteTags?.values?.flatten().orEmpty()).sortedBy { it.lowercase() }
+    }
+    val filter = tagFilter?.takeIf { folderId == null }
+    // A tag that is gone, renamed or deleted here or elsewhere, filters nothing.
+    LaunchedEffect(filter, noteTags) {
+        if (filter != null && noteTags != null && allTags.none { InlineTags.isUnder(it, filter) }) onFilter(null)
+    }
+
+    fun changeTag(change: suspend () -> Boolean) {
+        heldTag = null
+        scope.launch {
+            if (!change()) Toast.makeText(context, "Some notes couldn't be changed.", Toast.LENGTH_LONG).show()
             reload++
         }
     }
@@ -263,8 +293,10 @@ fun NoteListScreen(
             )
             return@Scaffold
         }
-        val notes = contents?.notes.orEmpty()
-        if (contents != null && notes.isEmpty()) {
+        val notes = contents?.notes.orEmpty().filter { note ->
+            filter == null || noteTags?.get(note.id).orEmpty().any { InlineTags.isUnder(it, filter) }
+        }
+        if (contents != null && filter == null && notes.isEmpty()) {
             Text(
                 if (folderId != null && contents?.name.isNullOrEmpty()) {
                     "This folder was moved or deleted outside Wrriter."
@@ -295,11 +327,14 @@ fun NoteListScreen(
                 onDelete = { deleting = note },
             )
         }
+        Column(Modifier.fillMaxSize().padding(padding)) {
+        if (folderId == null && allTags.isNotEmpty()) {
+            TagStrip(tags = allTags, selected = filter, onSelect = onFilter, onHold = { heldTag = it })
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .padding(horizontal = WrriterTheme.spacing.s2),
             verticalArrangement = Arrangement.spacedBy(WrriterTheme.spacing.s1),
             // Room to scroll the last note out from under the new note button.
@@ -313,7 +348,21 @@ fun NoteListScreen(
             }
             items(others, key = { it.id }) { row(it) }
         }
+        }
     }
+    }
+
+    heldTag?.let { tag ->
+        TagActionsDialog(
+            tag = tag,
+            count = noteTags?.values?.count { tags -> tags.any { InlineTags.isUnder(it, tag) } },
+            onRename = { to ->
+                if (filter != null) onFilter(InlineTags.renamed(filter, tag, to))
+                changeTag { repository.renameTag(vaultId, tag, to) }
+            },
+            onDelete = { changeTag { repository.deleteTag(vaultId, tag) } },
+            onDismiss = { heldTag = null },
+        )
     }
 
     renaming?.let { note ->

@@ -3,6 +3,7 @@ package com.rushi.wrriter.ui.theme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import com.rushi.wrriter.domain.InlineTags
 
 /**
  * Every value here is ported 1:1 from the desktop app's tokens.css
@@ -137,6 +138,10 @@ val DarkWrriterColors = WrriterColors(
     mark = Color(0x52FFD646),
     fold = Color(0xFFFFE27A),
 )
+
+/** One of the five tag colours, the same for a tag everywhere. */
+fun WrriterColors.tagColor(tag: String): Color =
+    listOf(tag1, tag2, tag3, tag4, tag5)[InlineTags.colorIndex(tag)]
 
 /** Material3 slots mapped from the tokens above, so stock Material components (Scaffold, TopAppBar, …) pick up the Wrriter palette automatically. */
 fun wrriterMaterialColorScheme(colors: WrriterColors, isDark: Boolean) =
