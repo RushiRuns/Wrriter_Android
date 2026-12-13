@@ -1,5 +1,8 @@
 package com.rushi.wrriter.data
 
+import kotlinx.coroutines.NonCancellable
+import com.rushi.wrriter.domain.NoteLinks
+import com.rushi.wrriter.domain.LinkRename
 import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
@@ -426,7 +429,43 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         return vaults.value.find { it.id == id }?.name
     }
 
-    override suspend fun renameNote(noteId: String, newTitle: String): RenameResult = fileLock.withLock {
+    override suspend fun renameNote(noteId: String, newTitle: String): RenameResult {
+        val oldName = withContext(Dispatchers.IO) { DocumentFile.fromSingleUri(context, Uri.parse(noteId))?.name }
+        val result = renameFile(noteId, newTitle)
+        if (result is RenameResult.Renamed && oldName != null && oldName != "$newTitle.md") {
+            // Carried through even if the screen is left meanwhile.
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { updateLinks(result.note.id, titleOf(oldName), newTitle) }
+            }
+        }
+        return result
+    }
+
+    /** Points the links in the other notes of the vault at the new name. */
+    private suspend fun updateLinks(renamedId: String, oldName: String, newName: String) {
+        val renamed = Uri.parse(renamedId)
+        val tree = DocumentsContract.getTreeDocumentId(renamed)
+        val vault = vaults.value.find {
+            val uri = Uri.parse(it.uri)
+            uri.authority == renamed.authority && DocumentsContract.getTreeDocumentId(uri) == tree
+        } ?: return
+        val notes = linkedNotes(vault.id)
+        val folder = notes.find { it.id == renamedId }?.path.orEmpty().replace(" / ", "/")
+        val shared = notes.any { it.id != renamedId && titleOf(it.name).equals(oldName, ignoreCase = true) }
+        for (note in notes) {
+            if (note.id == renamedId || !note.links.has(oldName)) continue
+            val bytes = readBytes(Uri.parse(note.id)) ?: continue
+            val decoded = TextCodec.decode(bytes)
+            // Only a file that can be written back as it was, apart from the links.
+            if (!TextCodec.encode(decoded.content, decoded.hadBom, decoded.lineEnding).contentEquals(bytes)) continue
+            val updated = LinkRename.rewrite(decoded.content, oldName, newName, folder, shared)
+            if (updated == decoded.content) continue
+            decodedCache[note.id] = decoded
+            saveNoteContent(note.id, updated, decoded.content)
+        }
+    }
+
+    private suspend fun renameFile(noteId: String, newTitle: String): RenameResult = fileLock.withLock {
         withContext(Dispatchers.IO) {
             val uri = Uri.parse(noteId)
             val file = DocumentFile.fromSingleUri(context, uri)
@@ -550,18 +589,83 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }
 
     override suspend fun findLinksTo(vaultId: String, title: String): List<SearchHit> = withContext(Dispatchers.IO) {
-        val hits = mutableListOf<SearchHit>()
-        scanNotes(vaultId) { file, path ->
-            val ownTitle = file.name.orEmpty().removeSuffix(".md")
-            if (!ownTitle.equals(title, ignoreCase = true) && file.length() <= MAX_SEARCHED_FILE_BYTES) {
-                val line = WikiLinks.firstLinkTo(readForSearch(file.uri), title)
-                if (line != null) {
-                    hits += SearchHit(toNote(file, vaultId, withPreview = false).copy(preview = line), path, line, inTitle = false)
+        linkedNotes(vaultId)
+            .filter { !titleOf(it.name).equals(title, ignoreCase = true) }
+            .mapNotNull { note ->
+                val line = note.links.wiki[title.lowercase()] ?: return@mapNotNull null
+                val found = Note(
+                    id = note.id,
+                    vaultId = vaultId,
+                    title = titleOf(note.name),
+                    preview = line,
+                    updatedAt = Instant.ofEpochMilli(note.modified),
+                )
+                SearchHit(found, note.path, line, inTitle = false)
+            }
+            .sortedByDescending { it.note.updatedAt }
+            .take(NoteSearch.MAX_RESULTS)
+    }
+
+    /** A note, the folders it is in ("A / B") and what it links to. */
+    private class LinkedNote(
+        val id: String,
+        val name: String,
+        val path: String,
+        val modified: Long,
+        val links: NoteLinks,
+    )
+
+    /** Every note in the vault with its links. Only notes changed since they
+     *  were last read are read again, several at once. */
+    private suspend fun linkedNotes(vaultId: String): List<LinkedNote> {
+        val top = folderChildrenUri(vaultId, null) ?: return emptyList()
+        val files = mutableListOf<Pair<Child, String>>()
+        val folders = ArrayDeque(listOf(top to ""))
+        while (folders.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val (folder, path) = folders.removeFirst()
+            for (child in runCatching { children(folder) }.getOrDefault(emptyList())) {
+                if (child.isFolder) {
+                    if (child.name.startsWith(".")) continue
+                    val inside = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        child.uri,
+                        DocumentsContract.getDocumentId(child.uri),
+                    )
+                    folders.add(inside to if (path.isEmpty()) child.name else "$path / ${child.name}")
+                } else if (child.name.endsWith(".md") && child.size <= MAX_SEARCHED_FILE_BYTES) {
+                    files += child to path
                 }
             }
-            hits.size < NoteSearch.MAX_RESULTS
         }
-        hits.sortedByDescending { it.note.updatedAt }
+
+        val stale = files.map { it.first }.filter { file ->
+            val known = linkCache[file.uri.toString()]
+            known == null || file.modified == 0L || known.modified != file.modified || known.size != file.size
+        }
+        for (group in stale.chunked(PREVIEWS_AT_ONCE * 2)) {
+            // The lock keeps a half-written save from being read.
+            fileLock.withLock {
+                coroutineScope {
+                    group.map { file ->
+                        async(Dispatchers.IO) {
+                            val id = file.uri.toString()
+                            val bytes = readBytes(file.uri)
+                            if (bytes == null) {
+                                linkCache.remove(id)
+                            } else {
+                                val links = NoteLinks.of(TextCodec.decode(bytes).content)
+                                linkCache[id] = CachedLinks(file.modified, file.size, links)
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+
+        return files.mapNotNull { (file, path) ->
+            val id = file.uri.toString()
+            linkCache[id]?.let { LinkedNote(id, file.name, path, file.modified, it.links) }
+        }
     }
 
     /** Visits every note in the vault, nearest the top folder first, with the
@@ -634,6 +738,8 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     )
 
     private data class CachedPreview(val modified: Long, val size: Long, val text: String)
+
+    private class CachedLinks(val modified: Long, val size: Long, val links: NoteLinks)
 
     // One query for the whole folder. Asking a DocumentFile for each name, type
     // and date is a query every time, which is slow with hundreds of notes.
@@ -772,6 +878,7 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         // Kept while the app runs, so going back to a folder shows it at once.
         val folderCache = ConcurrentHashMap<String, FolderContents>()
         val previewCache = ConcurrentHashMap<String, CachedPreview>()
+        val linkCache = ConcurrentHashMap<String, CachedLinks>()
 
         const val PREVIEWS_AT_ONCE = 8
         const val PREVIEWS_PER_UPDATE = 48
