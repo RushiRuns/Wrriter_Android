@@ -51,6 +51,9 @@ interface VaultRepository {
      *  can't be read. Skips dot folders. */
     suspend fun folderTree(vaultId: String): FolderNode?
 
+    /** What [folderTree] last found, to show while it looks again. */
+    fun cachedFolderTree(vaultId: String): FolderNode? = null
+
     /** The subfolders and notes directly inside one folder, given again whenever
      *  they change while this is being collected. A null [folderId] means the
      *  vault's top folder. */
@@ -138,6 +141,9 @@ interface VaultRepository {
 
     /** The tags of every note in the vault that has any, by note id. */
     suspend fun noteTags(vaultId: String): Map<String, List<String>>
+
+    /** What [noteTags] last found, to show while it looks again. */
+    fun cachedNoteTags(vaultId: String): Map<String, List<String>>? = null
 
     /** Renames a tag, and those inside it, in every note. False if a note that
      *  has it couldn't be changed. */

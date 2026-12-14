@@ -250,8 +250,10 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         runCatching {
             val tree = Uri.parse(vault.uri)
             readFolder(tree, DocumentsContract.getTreeDocumentId(tree), id = null, name = vault.name)
-        }.getOrNull()
+        }.getOrNull()?.also { treeCache[vaultId] = it }
     }
+
+    override fun cachedFolderTree(vaultId: String): FolderNode? = treeCache[vaultId]
 
     // One query per folder. Going through DocumentFile would ask again for
     // every file's name and type, which is too slow for a whole vault.
@@ -372,9 +374,29 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
     }.conflate()
 
     override suspend fun getNote(noteId: String): Note? = withContext(Dispatchers.IO) {
-        val file = DocumentFile.fromSingleUri(context, Uri.parse(noteId)) ?: return@withContext null
-        if (!file.exists()) return@withContext null
-        toNote(file, vaultId = "", withPreview = false)
+        // One query for both: a DocumentFile asks once for each, which shows
+        // as a wait when a note opens.
+        runCatching {
+            context.contentResolver.query(
+                Uri.parse(noteId),
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                Note(
+                    id = noteId,
+                    vaultId = "",
+                    title = titleOf(cursor.getString(0).orEmpty()),
+                    preview = "",
+                    updatedAt = Instant.ofEpochMilli(cursor.getLong(1)),
+                )
+            }
+        }.getOrNull()
     }
 
     override suspend fun readNoteContent(noteId: String): String? = fileLock.withLock {
@@ -562,7 +584,10 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
 
     override suspend fun noteTags(vaultId: String): Map<String, List<String>> = withContext(Dispatchers.IO) {
         linkedNotes(vaultId).filter { it.tags.isNotEmpty() }.associate { it.id to it.tags }
+            .also { tagsCache[vaultId] = it }
     }
+
+    override fun cachedNoteTags(vaultId: String): Map<String, List<String>>? = tagsCache[vaultId]
 
     override suspend fun renameTag(vaultId: String, from: String, to: String): Boolean =
         rewriteTagged(vaultId, from) { NoteTags.rename(it, from, to) }
@@ -1025,6 +1050,8 @@ class SafVaultRepository(private val context: Context) : VaultRepository {
         val folderCache = ConcurrentHashMap<String, FolderContents>()
         val previewCache = ConcurrentHashMap<String, CachedPreview>()
         val linkCache = ConcurrentHashMap<String, CachedLinks>()
+        val tagsCache = ConcurrentHashMap<String, Map<String, List<String>>>()
+        val treeCache = ConcurrentHashMap<String, FolderNode>()
 
         const val PREVIEWS_AT_ONCE = 8
         const val PREVIEWS_PER_UPDATE = 48

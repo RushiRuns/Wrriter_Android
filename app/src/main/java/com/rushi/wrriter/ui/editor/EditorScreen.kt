@@ -5,6 +5,11 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.foundation.layout.Box
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextMeasurer
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -96,6 +101,7 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -188,10 +194,13 @@ fun EditorScreen(
     val context = LocalContext.current
 
     LaunchedEffect(noteId) {
-        val note = repository.getNote(noteId)
+        launch { isPinned = repository.isPinned(vaultId, noteId) }
+        // Read side by side, so the text is in while the screen is still sliding.
+        val details = async { repository.getNote(noteId) }
+        val content = repository.readNoteContent(noteId)
+        val note = details.await()
         title = note?.title.orEmpty()
         updatedAt = note?.updatedAt
-        val content = repository.readNoteContent(noteId)
         if (content == null) {
             // isLoaded stays false, so nothing can be saved over the file.
             loadFailed = true
@@ -563,14 +572,33 @@ fun EditorScreen(
         val density = LocalDensity.current
         // Pictures read so far, by the path the note gives.
         val pictures = remember(noteId) { mutableStateMapOf<String, Picture>() }
+        // Tables are sized off the main thread as soon as the note's width is
+        // known. A page that changed height under a swipe would jump.
+        var noteWidth by remember { mutableIntStateOf(0) }
+        val tableStyles = tableStyles()
+        val fonts = LocalFontFamilyResolver.current
+        val direction = LocalLayoutDirection.current
+        val tableSizes = remember(colors, tableStyles, density, noteWidth) { mutableStateMapOf<String, TableSize>() }
+        val tables = blocks.filterIsInstance<TableBlock>().associateBy(::blockKey)
+        LaunchedEffect(tableSizes, tables.keys) {
+            if (noteWidth == 0) return@LaunchedEffect
+            val missing = tables.filterKeys { it !in tableSizes }
+            // All handed over together, so the note is laid out once.
+            tableSizes.putAll(
+                withContext(Dispatchers.Default) {
+                    val measurer = TextMeasurer(fonts, density, direction, cacheSize = 0)
+                    missing.mapValues { measureTable(it.value, colors, tableStyles, measurer, density, noteWidth) }
+                },
+            )
+        }
         val collapsed = blocks.map { block ->
-            val guess = with(density) {
-                when (block) {
-                    is TableBlock -> (44 * block.rows.size).dp.roundToPx()
-                    is ImageBlock -> 196.dp.roundToPx()
-                }
+            val height = when (block) {
+                // The guess lasts only until the table is sized.
+                is TableBlock -> tableSizes[blockKey(block)]?.height
+                    ?: with(density) { (44 * block.rows.size).dp.roundToPx() }
+                is ImageBlock -> blockHeights[blockKey(block)] ?: with(density) { 196.dp.roundToPx() }
             }
-            Collapsed(block, with(density) { (blockHeights[blockKey(block)] ?: guess).toSp() })
+            Collapsed(block, with(density) { height.toSp() })
         }
         val tagSpace = tagPlace?.let { at ->
             val height = if (tagRowHeight > 0) tagRowHeight else with(density) { 40.dp.roundToPx() }
@@ -620,12 +648,23 @@ fun EditorScreen(
                     TextButton(onClick = { outsideCopy = null }) { Text("OK") }
                 }
                 // The text field doesn't scroll its parent to the cursor by
-                // itself, so do it when the cursor moves, the text changes or
-                // the keyboard changes how much room there is.
+                // itself, so do it while the note is being written in: when the
+                // cursor moves, the text changes or the keyboard takes room.
+                // Never for a reader, whom it would pull back to the cursor
+                // whenever the page changed shape.
                 var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                 var visibleHeight by remember { mutableIntStateOf(0) }
+                var followsCursor by remember { mutableStateOf(false) }
                 val cursor = remember { BringIntoViewRequester() }
-                LaunchedEffect(field.selection, textLayout, visibleHeight) {
+                val scroll = rememberScrollState()
+                // Scrolling by hand lets go of the cursor until it next moves.
+                LaunchedEffect(scroll) {
+                    scroll.interactionSource.interactions.collect {
+                        if (it is DragInteraction.Start) followsCursor = false
+                    }
+                }
+                LaunchedEffect(field.selection, textLayout, visibleHeight, followsCursor) {
+                    if (!followsCursor) return@LaunchedEffect
                     val layout = textLayout ?: return@LaunchedEffect
                     // The layout can be a frame behind the text.
                     val end = shown.cursor(field.selection.end)
@@ -639,105 +678,127 @@ fun EditorScreen(
                     backgroundColor = colors.tx.copy(alpha = 0.16f),
                 )
                 val dateLine = updatedAt?.let { NoteListText.editorDate(it, ZoneId.systemDefault()) }.orEmpty()
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .onSizeChanged { visibleHeight = it.height }
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        dateLine,
-                        style = WrriterTheme.textStyles.small,
-                        color = colors.tx3,
-                        textAlign = TextAlign.Center,
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = WrriterTheme.spacing.s4),
-                    )
-                    if (tags.isNotEmpty() && tagPlace == null) tagRow(Modifier)
-                    val globe = painterResource(R.drawable.ic_globe)
-                    val currentSpans by rememberUpdatedState(spans)
-                    val currentShown by rememberUpdatedState(shown)
-                    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-                        Box {
-                        BasicTextField(
-                            value = field,
-                            onValueChange = { field = it },
-                            textStyle = textStyle,
-                            cursorBrush = SolidColor(colors.tx),
-                            visualTransformation = markdown,
-                            onTextLayout = { textLayout = it },
+                            .fillMaxSize()
+                            .onSizeChanged {
+                                if (it.height < visibleHeight && isFocused) followsCursor = true
+                                visibleHeight = it.height
+                                noteWidth = it.width
+                            }
+                            .verticalScroll(scroll),
+                    ) {
+                        Text(
+                            dateLine,
+                            style = WrriterTheme.textStyles.small,
+                            color = colors.tx3,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                // Tapping the empty space under a short note still starts typing.
-                                .heightIn(min = with(LocalDensity.current) { visibleHeight.toDp() })
-                                .onFocusChanged { isFocused = it.isFocused }
-                                .bringIntoViewRequester(cursor)
-                                .focusRequester(editorFocus)
-                                .drawBehind {
-                                    textLayout?.let { drawMarkdownDecorations(it, spans, colors, globe, shown) }
-                                }
-                                // A tap on a link follows it; holding it puts
-                                // the cursor there, to change it.
-                                .openLinksOnTap(
-                                    linkAt = { position ->
-                                        textLayout?.let { linkUnder(it, currentSpans, currentShown, position) }
-                                    },
-                                    open = ::openSpan,
-                                    hold = { position ->
-                                        textLayout?.let { layout ->
-                                            val at = currentShown.original(layout.getOffsetForPosition(position))
-                                            field = field.copy(
-                                                selection = TextRange(at.coerceIn(0, field.text.length)),
-                                            )
-                                            editorFocus.requestFocus()
-                                            keyboard?.show()
-                                        }
-                                    },
-                                ),
+                                .padding(bottom = WrriterTheme.spacing.s4),
                         )
-                        textLayout?.let { layout ->
-                            tagPlace?.let { place ->
-                                val at = shown.character(place) - 1
-                                // The layout can be a frame behind the text.
-                                if (at in 0 until layout.layoutInput.text.length) {
-                                    val top = layout.getLineTop(layout.getLineForOffset(at)).roundToInt()
-                                    tagRow(
-                                        Modifier
-                                            .offset { IntOffset(0, top) }
-                                            .wrapContentHeight(Alignment.Top, unbounded = true)
-                                            .onSizeChanged { tagRowHeight = it.height },
-                                    )
+                        if (tags.isNotEmpty() && tagPlace == null) tagRow(Modifier)
+                        val globe = painterResource(R.drawable.ic_globe)
+                        val currentSpans by rememberUpdatedState(spans)
+                        val currentShown by rememberUpdatedState(shown)
+                        CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                            Box {
+                            BasicTextField(
+                                value = field,
+                                onValueChange = {
+                                    if (it.text != field.text || it.selection != field.selection) followsCursor = true
+                                    field = it
+                                },
+                                textStyle = textStyle,
+                                cursorBrush = SolidColor(colors.tx),
+                                visualTransformation = markdown,
+                                onTextLayout = { textLayout = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    // Tapping the empty space under a short note still starts typing.
+                                    .heightIn(min = with(LocalDensity.current) { visibleHeight.toDp() })
+                                    .onFocusChanged { isFocused = it.isFocused }
+                                    .bringIntoViewRequester(cursor)
+                                    .focusRequester(editorFocus)
+                                    .drawBehind {
+                                        textLayout?.let { drawMarkdownDecorations(it, spans, colors, globe, shown) }
+                                    }
+                                    // A tap on a link follows it; holding it puts
+                                    // the cursor there, to change it.
+                                    .openLinksOnTap(
+                                        linkAt = { position ->
+                                            textLayout?.let { linkUnder(it, currentSpans, currentShown, position) }
+                                        },
+                                        open = ::openSpan,
+                                        hold = { position ->
+                                            textLayout?.let { layout ->
+                                                val at = currentShown.original(layout.getOffsetForPosition(position))
+                                                field = field.copy(
+                                                    selection = TextRange(at.coerceIn(0, field.text.length)),
+                                                )
+                                                followsCursor = true
+                                                editorFocus.requestFocus()
+                                                keyboard?.show()
+                                            }
+                                        },
+                                    ),
+                            )
+                            textLayout?.let { layout ->
+                                tagPlace?.let { place ->
+                                    val at = shown.character(place) - 1
+                                    // The layout can be a frame behind the text.
+                                    if (at in 0 until layout.layoutInput.text.length) {
+                                        val top = layout.getLineTop(layout.getLineForOffset(at)).roundToInt()
+                                        tagRow(
+                                            Modifier
+                                                .offset { IntOffset(0, top) }
+                                                .wrapContentHeight(Alignment.Top, unbounded = true)
+                                                .onSizeChanged { tagRowHeight = it.height },
+                                        )
+                                    }
+                                }
+                                CopyButtons(layout, shown, codeBlocks)
+                                BlocksOverText(
+                                    layout = layout,
+                                    shown = shown,
+                                    blocks = blocks,
+                                    scroll = scroll,
+                                    // A table's height is already known.
+                                    onHeight = { block, height ->
+                                        if (block is ImageBlock) blockHeights[blockKey(block)] = height
+                                    },
+                                ) { block ->
+                                    // Goes into the block's text, where it can be changed.
+                                    val edit = { at: Int ->
+                                        field = field.copy(selection = TextRange(at.coerceIn(0, field.text.length)))
+                                        followsCursor = true
+                                        editorFocus.requestFocus()
+                                        keyboard?.show()
+                                        Unit
+                                    }
+                                    when (block) {
+                                        is TableBlock -> tableSizes[blockKey(block)]?.let {
+                                            TableView(block, it, edit, ::openSpan)
+                                        }
+                                        is ImageBlock -> ImageView(
+                                            image = block,
+                                            pictures = pictures,
+                                            read = { repository.readAttachment(noteId, it) },
+                                            onEdit = edit,
+                                        )
+                                    }
                                 }
                             }
-                            CopyButtons(layout, shown, codeBlocks)
-                            BlocksOverText(
-                                layout = layout,
-                                shown = shown,
-                                blocks = blocks,
-                                onHeight = { block, height -> blockHeights[blockKey(block)] = height },
-                            ) { block ->
-                                // Goes into the block's text, where it can be changed.
-                                val edit = { at: Int ->
-                                    field = field.copy(selection = TextRange(at.coerceIn(0, field.text.length)))
-                                    editorFocus.requestFocus()
-                                    keyboard?.show()
-                                    Unit
-                                }
-                                when (block) {
-                                    is TableBlock -> TableView(block, edit, ::openSpan)
-                                    is ImageBlock -> ImageView(
-                                        image = block,
-                                        pictures = pictures,
-                                        read = { repository.readAttachment(noteId, it) },
-                                        onEdit = edit,
-                                    )
-                                }
                             }
-                        }
                         }
                     }
+                    NoteScrollbar(
+                        scroll = scroll,
+                        onGrab = { followsCursor = false },
+                        // In the margin, at the very edge of the screen.
+                        modifier = Modifier.align(Alignment.TopEnd).offset(x = 20.dp),
+                    )
                 }
 
                 if (vaultId.isNotEmpty()) {

@@ -22,10 +22,15 @@ android {
     }
 
     buildTypes {
+        // The build that goes on the phone: a debug one runs without any of
+        // Android's speed-ups, so screens stutter.
         release {
             optimization {
-                enable = false
+                enable = true
             }
+            // Signed like the debug build, so one installs over the other and
+            // the app keeps its folders and settings.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {

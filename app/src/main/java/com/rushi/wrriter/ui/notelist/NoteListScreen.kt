@@ -140,7 +140,7 @@ fun NoteListScreen(
     }
 
     // Tags are offered on the list of all notes, not inside a folder.
-    var noteTags by remember(vaultId) { mutableStateOf<Map<String, List<String>>?>(null) }
+    var noteTags by remember(vaultId) { mutableStateOf(repository.cachedNoteTags(vaultId)) }
     var heldTag by remember { mutableStateOf<String?>(null) }
     if (folderId == null) {
         LaunchedEffect(vaultId, reload, contents) { noteTags = repository.noteTags(vaultId) }
@@ -163,7 +163,7 @@ fun NoteListScreen(
     }
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
-    var tree by remember(vaultId) { mutableStateOf<FolderNode?>(null) }
+    var tree by remember(vaultId) { mutableStateOf(repository.cachedFolderTree(vaultId)) }
     // Read again each time the sidebar opens, so its counts are current.
     val isDrawerOpening = drawer.targetValue == DrawerValue.Open
     LaunchedEffect(vaultId, reload, isDrawerOpening, resumes, contents) {

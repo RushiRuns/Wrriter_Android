@@ -1,5 +1,14 @@
 package com.rushi.wrriter.ui.navigation
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -8,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntOffset
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -20,6 +31,12 @@ import kotlinx.coroutines.launch
 import com.rushi.wrriter.ui.editor.EditorScreen
 import com.rushi.wrriter.ui.notelist.NoteListScreen
 import com.rushi.wrriter.ui.vault.VaultListScreen
+
+private const val SLIDE_MS = 260
+private const val FADE_MS = 120
+
+// Off at once and settling gently, so a screen feels quick without stopping short.
+private val slide = tween<IntOffset>(SLIDE_MS, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
 
 @Composable
 fun WrriterNavHost(
@@ -51,7 +68,46 @@ fun WrriterNavHost(
         place.noteId?.let { navController.navigate(WrriterDestination.Editor(it, vaultId).route) }
     }
 
-    NavHost(navController = navController, startDestination = WrriterDestination.VaultList.route) {
+    // The app opens straight onto where it was left, with nothing to move from.
+    fun AnimatedContentTransitionScope<NavBackStackEntry>.isStarting() =
+        initialState.destination.route == WrriterDestination.VaultList.route
+
+    // A note slides over what is under it. Other changes of screen only fade.
+    fun AnimatedContentTransitionScope<NavBackStackEntry>.isNote(): Boolean {
+        val from = initialState.destination.route == WrriterDestination.Editor.ROUTE_PATTERN
+        val to = targetState.destination.route == WrriterDestination.Editor.ROUTE_PATTERN
+        // A renamed note takes its own place, so it doesn't arrive again.
+        val isRenamed = from && to &&
+            navController.previousBackStackEntry?.destination?.route != WrriterDestination.Editor.ROUTE_PATTERN &&
+            navController.currentBackStackEntry?.id == targetState.id
+        return (from || to) && !isRenamed
+    }
+
+    NavHost(
+        navController = navController,
+        startDestination = WrriterDestination.VaultList.route,
+        enterTransition = {
+            when {
+                isStarting() -> EnterTransition.None
+                isNote() -> slideInHorizontally(slide) { it }
+                else -> fadeIn(tween(FADE_MS))
+            }
+        },
+        exitTransition = {
+            when {
+                isStarting() -> ExitTransition.None
+                isNote() -> slideOutHorizontally(slide) { -it / 4 }
+                else -> fadeOut(tween(FADE_MS))
+            }
+        },
+        // Back runs the same movement the other way.
+        popEnterTransition = {
+            if (isNote()) slideInHorizontally(slide) { -it / 4 } else fadeIn(tween(FADE_MS))
+        },
+        popExitTransition = {
+            if (isNote()) slideOutHorizontally(slide) { it } else fadeOut(tween(FADE_MS))
+        },
+    ) {
         composable(WrriterDestination.VaultList.route) {
             // Like the desktop, start in the vault used last. The list of
             // vaults only shows before the first one has been added.

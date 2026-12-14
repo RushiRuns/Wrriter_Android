@@ -18,13 +18,15 @@ if errorlevel 1 (
 )
 
 echo Building and installing. This can take a minute...
-call ".\gradlew.bat" installDebug --console=plain -q
+call ".\gradlew.bat" installRelease --console=plain -q
 if errorlevel 1 (
     echo.
     echo That did not work. Copy the error above and send it to Claude.
     goto end
 )
 
+rem Prepares the whole app now, not bit by bit while it is being used.
+"%ADB%" shell cmd package compile -m speed -f com.rushi.wrriter >nul 2>&1
 "%ADB%" shell am start -n com.rushi.wrriter/.MainActivity >nul
 echo Done. Wrriter is open on your phone.
 
